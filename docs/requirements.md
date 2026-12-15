@@ -147,7 +147,7 @@ Priority: **M** must (R1), **S** should (R1 if time allows), **C** could (R2).
 | SEC-001 | The gateway never forwards caller `Authorization`, cookies or `A2A-Gateway-*` headers downstream. | M |
 | SEC-002 | Downstream URLs come only from manifests; a card that points its interfaces at another host is used only through the manifest URL host (no card-driven SSRF). | M |
 | SEC-003 | Egress allow-list per agent (host of the manifest URL). | M |
-| SEC-004 | Every R1 SEC requirement has a negative test (CI guard as MCP Gateway M6g). | M (M2) |
+| SEC-004 | Every R1 SEC requirement has a negative test; `tests/test_security.py` fails CI when a due SEC requirement has no test marked `@pytest.mark.req`, or a test marks an ID this document does not define (M2d). | M (M2) |
 | SEC-005 | DLP on message parts (secrets, PAN) reusing MCP Gateway's DLP rules. | C |
 
 ## 5. Non-functional requirements
