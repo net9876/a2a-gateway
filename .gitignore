@@ -1,0 +1,39 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.env
+.env.*
+!.env.example
+*.tfstate
+*.tfstate.*
+.terraform/
+*.tfvars
+!*.tfvars.example
+backend.local.hcl
+dist/
+build/
+*.egg-info/
+.coverage
+.dev/
+# Local tool and editor state
+.claude/settings.local.json
+.idea/
+.DS_Store
+Thumbs.db
+*.log
+# Key material must never be committed
+*.pem
+*.key
+*.pfx
+*.p12
+# Terraform crash/lock files
+crash.log
+.terraform.tfstate.lock.info
+
+# stdio host server installs (npm ci; see docker/stdio-servers)
+docker/stdio-servers/*/node_modules/
+
+# local audit export target (mcpgw audit export --to ./audit-export)
+audit-export/

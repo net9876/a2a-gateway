@@ -1,0 +1,12 @@
+# Secret scanning plus a project rule: no tenant/subscription/object GUIDs in the tree (DEC-05).
+[extend]
+useDefault = true
+
+[[rules]]
+id = "azure-guid"
+description = "GUID (tenant, subscription, client or object ID) committed to the repo"
+regex = '''(?i)\b[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}\b'''
+keywords = ["-"]
+  [rules.allowlist]
+  regexes = ['''00000000-0000-0000-0000-0000000000[0-9a-f]{2}''']
+  paths = ['''uv\.lock''']
