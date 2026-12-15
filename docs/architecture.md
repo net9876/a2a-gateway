@@ -1,0 +1,66 @@
+# A2A Gateway: Architecture
+
+| Field | Value |
+| --- | --- |
+| Version | 0.1.0 (2026-12-15) |
+| Requirements | `docs/requirements.md` |
+
+## 1. Context
+
+```
+Caller (orchestrator / agent)
+   │  A2A 1.0 or 0.3, JSON-RPC, Entra bearer token
+   ▼
+A2A Gateway ── registry (manifests, card pins) ── policy (allow-list → OPA)
+   │            ownership store (tasks, contexts) ── audit ── OTel
+   │  A2A 1.0 or 0.3 (from the downstream card), gateway's own credential
+   ▼
+Downstream agent ──(MCP client)──► MCP Gateway ──► MCP servers
+```
+
+A2A Gateway and MCP Gateway are separate enforcement planes. They share the identity provider, the policy style (default deny, fail closed), the audit format and the trace context; neither trusts the other's decision for its own resources (article §"Separate planes").
+
+## 2. Request path
+
+One Starlette application. The A2A wire handling is `a2a-sdk`'s; the gateway supplies the `RequestHandler` and the context builder.
+
+```
+POST /agents/{alias}
+ 1. AuthenticationMiddleware   → Principal (IDN-001/002) or 401
+ 2. AgentAccessMiddleware      → resolve alias in registry, check state and pin, allow-list
+                                 (REG-002/003, AUZ-001); unknown or denied → 404
+ 3. a2a-sdk JsonRpcDispatcher  → parses 1.0 or 0.3 (enable_v0_3_compat), validates params
+ 4. GatewayContextBuilder      → ServerCallContext(user=GatewayUser(principal), state={alias, request_id})
+ 5. RoutingRequestHandler      → ownership checks (TSK-002/003), downstream call, ownership records,
+                                 audit event (AUD-001)
+ 6. DownstreamPool             → one a2a-sdk Client per alias, built from the pinned card with the
+                                 manifest URL (SEC-002) and the agent's credential (IDN-003)
+```
+
+The dispatcher returns the result in the inbound version's wire shape; the client sends the request in the downstream version's shape. The handler works only with the 1.0 protobuf types, so every inbound × outbound combination goes through the same code (ADR 0001).
+
+## 3. Components
+
+| Module | Responsibility |
+| --- | --- |
+| `a2agw.config` | Settings from environment (`A2AGW_*`), pydantic-settings. |
+| `a2agw.registry` | Manifest loading and schema validation, card fetch, JCS pin check, gateway card rewrite. |
+| `a2agw.identity` | Entra JWT validation (ported from MCP Gateway `identity/tokens.py`), Starlette authentication backend, `Principal`. |
+| `a2agw.policy` | `AccessPolicy` port; `AllowListPolicy` (M1), OPA client (M2). |
+| `a2agw.tasks` | `OwnershipStore` port; in-memory implementation (M1). |
+| `a2agw.dataplane` | Routing request handler, downstream client pool, card and listing endpoints. |
+| `a2agw.audit` | Audit event model and JSON-lines sink. |
+| `a2agw.app` | Application factory and `a2agw` CLI. |
+
+## 4. Key design decisions
+
+- **D1. Per-alias endpoints, not a single router endpoint.** Each agent appears at `/agents/{alias}` with its own card. Standard A2A clients work unchanged (they resolve a card and call its interface URL). Routing by message content was rejected: content is not an authorization input (AUZ-004).
+- **D2. The gateway terminates A2A.** It is an A2A server to callers and an A2A client to agents, not a byte-level proxy. This is what makes version translation, ownership checks and audit possible. Cost: task IDs are the downstream's; the gateway does not rewrite them but records their owner.
+- **D3. Ownership by deny-as-not-found.** Requests for tasks or contexts the caller does not own fail with `TaskNotFoundError` before any downstream call, so IDs cannot be probed.
+- **D4. Card pin = SHA-256 of the JCS-canonical card without `signatures`.** Detects any change in skills, interfaces or security schemes. A changed card needs an owner-approved new pin (REG-006).
+- **D5. Downstream URL from the manifest only.** The downstream card's interface URLs are replaced by the manifest URL before the client is built; a malicious card cannot point the gateway elsewhere (SEC-002).
+- **D6. Same auth model as MCP Gateway.** Same token checks and caller kinds, so one Entra setup serves both gateways.
+
+## 5. Deployment (later, needs owner approval)
+
+Azure Container Apps in the MiniBank lab environment next to MCP Gateway, PostgreSQL shared server with its own database, Key Vault for downstream credentials, OTel to Grafana Cloud. Terraform in `infra/`, same patterns and boundaries as MCP Gateway.
