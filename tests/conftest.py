@@ -1,0 +1,224 @@
+"""Offline test harness (NFR-TEST-001): gateway and fixture agents in one process over ASGI."""
+
+from __future__ import annotations
+
+import json
+import sys
+import time
+import uuid
+from collections.abc import AsyncIterator, Callable
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import httpx
+import jwt
+import pytest
+from a2a.server.request_handlers.response_helpers import agent_card_to_dict
+from cryptography.hazmat.primitives.asymmetric import rsa
+from jwt.algorithms import RSAAlgorithm
+
+from a2agw.app import create_app
+from a2agw.audit.events import MemorySink
+from a2agw.config import Settings
+from a2agw.registry.cards import card_pin
+from a2agw.registry.manifests import (
+    AgentManifest,
+    CallerManifest,
+    Credential,
+    Registry,
+)
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "examples"))
+from echo_agent import HeaderRecorder, create_agent_app, make_card
+
+ISSUER = "https://issuer.test/v2.0"
+AUDIENCE = "api://a2agw-test"
+KID = "test-1"
+GATEWAY = "http://gw.test"
+CLIENT_IDS = {"caller-a": "client-a", "caller-b": "client-b", "caller-c": "client-c"}
+DOWNSTREAM_TOKEN = "downstream-secret-for-echo"
+
+
+@dataclass
+class Keys:
+    private: rsa.RSAPrivateKey
+    jwks: dict[str, Any]
+
+    def token(self, client_id: str, **overrides: Any) -> str:
+        now = int(time.time())
+        claims: dict[str, Any] = {
+            "iss": ISSUER,
+            "aud": AUDIENCE,
+            "azp": client_id,
+            "sub": client_id,
+            "iat": now,
+            "nbf": now,
+            "exp": now + 600,
+        }
+        claims.update(overrides)
+        claims = {k: v for k, v in claims.items() if v is not None}
+        return jwt.encode(claims, self.private, algorithm="RS256", headers={"kid": KID})
+
+
+@pytest.fixture(scope="session")
+def keys() -> Keys:
+    private = rsa.generate_private_key(public_exponent=65537, key_size=2048)
+    jwk = json.loads(RSAAlgorithm.to_jwk(private.public_key()))
+    jwk.update({"kid": KID, "use": "sig", "alg": "RS256"})
+    return Keys(private=private, jwks={"keys": [jwk]})
+
+
+@dataclass
+class Harness:
+    gw: httpx.AsyncClient
+    keys: Keys
+    audit: MemorySink
+    agents: dict[str, HeaderRecorder]
+    registry: Registry
+    cards: dict[str, dict[str, Any]] = field(default_factory=dict)
+
+    def headers(self, caller: str = "caller-a", version: str | None = "1.0") -> dict[str, str]:
+        h = {"Authorization": f"Bearer {self.keys.token(CLIENT_IDS[caller])}"}
+        if version:
+            h["A2A-Version"] = version
+        return h
+
+    async def rpc(
+        self,
+        alias: str,
+        method: str,
+        params: dict[str, Any],
+        *,
+        caller: str = "caller-a",
+        version: str | None = "1.0",
+    ) -> dict[str, Any]:
+        resp = await self.gw.post(
+            f"/agents/{alias}",
+            json={"jsonrpc": "2.0", "id": uuid.uuid4().hex, "method": method, "params": params},
+            headers=self.headers(caller, version),
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()
+
+    async def stream(
+        self,
+        alias: str,
+        method: str,
+        params: dict[str, Any],
+        *,
+        caller: str = "caller-a",
+        version: str | None = "1.0",
+    ) -> list[dict[str, Any]]:
+        events: list[dict[str, Any]] = []
+        async with self.gw.stream(
+            "POST",
+            f"/agents/{alias}",
+            json={"jsonrpc": "2.0", "id": uuid.uuid4().hex, "method": method, "params": params},
+            headers={**self.headers(caller, version), "Accept": "text/event-stream"},
+        ) as resp:
+            assert resp.status_code == 200
+            if resp.headers.get("content-type", "").startswith("application/json"):
+                # Errors raised before the first event come back as a plain JSON-RPC answer.
+                return [json.loads(await resp.aread())]
+            async for line in resp.aiter_lines():
+                if line.startswith("data:"):
+                    events.append(json.loads(line[5:].strip()))
+        return events
+
+
+def msg_v10(text: str, **ids: str) -> dict[str, Any]:
+    m: dict[str, Any] = {
+        "messageId": uuid.uuid4().hex,
+        "role": "ROLE_USER",
+        "parts": [{"text": text}],
+    }
+    m.update(ids)
+    return {"message": m}
+
+
+def msg_v03(text: str, **ids: str) -> dict[str, Any]:
+    m: dict[str, Any] = {
+        "kind": "message",
+        "messageId": uuid.uuid4().hex,
+        "role": "user",
+        "parts": [{"kind": "text", "text": text}],
+    }
+    m.update(ids)
+    return {"message": m}
+
+
+AGENT_URLS = {"echo": "http://echo.test/", "legacy": "http://legacy.test/"}
+
+
+def build_registry(cards: dict[str, dict[str, Any]], **pin_overrides: str) -> Registry:
+    agents = {
+        alias: AgentManifest(
+            alias=alias,
+            name=alias,
+            owner="test",
+            state="approved",
+            endpoint=url,
+            card_url=url + ".well-known/agent-card.json",
+            card_sha256=pin_overrides.get(alias, card_pin(cards[alias])),
+            allowed_callers=frozenset({"caller-a", "caller-b"}),
+            allowed_roles=frozenset({"A2A.Echo"}),
+            credential=Credential("bearer_env", "ECHO_DOWNSTREAM_TOKEN")
+            if alias == "echo"
+            else Credential("none"),
+        )
+        for alias, url in AGENT_URLS.items()
+    }
+    callers = {
+        name: CallerManifest(name=name, client_id_env=f"TEST_{name.upper().replace('-', '_')}_ID")
+        for name in CLIENT_IDS
+    }
+    return Registry(agents=agents, callers=callers)
+
+
+HarnessFactory = Callable[..., Harness]
+
+
+@pytest.fixture
+async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Callable[..., Any]]:
+    for name, cid in CLIENT_IDS.items():
+        monkeypatch.setenv(f"TEST_{name.upper().replace('-', '_')}_ID", cid)
+    monkeypatch.setenv("ECHO_DOWNSTREAM_TOKEN", DOWNSTREAM_TOKEN)
+    clients: list[httpx.AsyncClient] = []
+
+    async def make(**pin_overrides: str) -> Harness:
+        agents = {
+            "echo": create_agent_app(AGENT_URLS["echo"]),
+            "legacy": create_agent_app(AGENT_URLS["legacy"], legacy=True),
+        }
+        cards = {
+            "echo": agent_card_to_dict(make_card(AGENT_URLS["echo"])),
+            "legacy": agent_card_to_dict(make_card(AGENT_URLS["legacy"], legacy=True)),
+        }
+        registry = build_registry(cards, **pin_overrides)
+
+        def http_factory(manifest: AgentManifest) -> httpx.AsyncClient:
+            c = httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=agents[manifest.alias]),
+                headers={"Authorization": "Bearer must-be-replaced"},
+            )
+            clients.append(c)
+            return c
+
+        async def jwks() -> dict[str, Any]:
+            return keys.jwks
+
+        audit = MemorySink()
+        settings = Settings(
+            public_url=GATEWAY, issuer=ISSUER, audiences=[AUDIENCE], user_client_ids=["host-app"]
+        )
+        app = create_app(
+            settings, registry=registry, http_factory=http_factory, jwks=jwks, audit=audit
+        )
+        gw = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=GATEWAY)
+        clients.append(gw)
+        return Harness(gw=gw, keys=keys, audit=audit, agents=agents, registry=registry, cards=cards)
+
+    yield make
+    for c in clients:
+        await c.aclose()

@@ -1,0 +1,184 @@
+"""HTTP endpoints: per-agent card and JSON-RPC (D1), agent listing, health.
+
+Order on every agent endpoint: authenticate (401) → policy (unknown and denied are both 404,
+AUZ-001) → resolve the pinned card (503 if unavailable) → a2a-sdk dispatcher.
+"""
+
+from __future__ import annotations
+
+import logging
+import uuid
+from dataclasses import dataclass
+
+from a2a.server.context import ServerCallContext
+from a2a.server.request_handlers.response_helpers import agent_card_to_dict
+from a2a.server.routes.common import ServerCallContextBuilder
+from a2a.server.routes.jsonrpc_dispatcher import JsonRpcDispatcher
+from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
+from starlette.requests import Request
+from starlette.responses import JSONResponse, Response
+from starlette.routing import Route
+
+from a2agw.audit.events import AuditEvent, AuditSink
+from a2agw.dataplane.downstream import Catalog, ResolvedAgent
+from a2agw.dataplane.handler import STATE_AGENT, STATE_PRINCIPAL, STATE_REQUEST_ID
+from a2agw.identity.principal import Principal
+from a2agw.identity.tokens import AuthError, EntraTokenVerifier
+from a2agw.policy.allowlist import AccessPolicy
+
+log = logging.getLogger(__name__)
+
+# Never handed to the handler, the policy input or the audit (IDN-004, SEC-001).
+_STRIPPED_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
+
+
+class GatewayContextBuilder(ServerCallContextBuilder):
+    """Builds the SDK call context from what the gateway's route already established."""
+
+    def build(self, request: Request) -> ServerCallContext:
+        headers = {k: v for k, v in request.headers.items() if k.lower() not in _STRIPPED_HEADERS}
+        return ServerCallContext(
+            state={
+                "headers": headers,
+                STATE_PRINCIPAL: request.state.principal,
+                STATE_AGENT: request.state.agent,
+                STATE_REQUEST_ID: request.state.request_id,
+            }
+        )
+
+
+def _unauthorized() -> Response:
+    return JSONResponse(
+        {"error": "unauthorized"},
+        status_code=401,
+        headers={"WWW-Authenticate": 'Bearer error="invalid_token"'},
+    )
+
+
+def _not_found() -> Response:
+    return JSONResponse({"error": "not_found"}, status_code=404)
+
+
+@dataclass(slots=True)
+class Gateway:
+    catalog: Catalog
+    verifier: EntraTokenVerifier
+    policy: AccessPolicy
+    dispatcher: JsonRpcDispatcher
+    audit: AuditSink
+
+    async def _authenticate(self, request: Request, request_id: str) -> Principal | Response:
+        auth = request.headers.get("authorization", "")
+        scheme, _, token = auth.partition(" ")
+        if scheme.lower() != "bearer" or not token:
+            self.audit(
+                AuditEvent(
+                    event="auth.rejected",
+                    decision="deny",
+                    reason="missing_token",
+                    request_id=request_id,
+                )
+            )
+            return _unauthorized()
+        try:
+            return await self.verifier.verify(token.strip())
+        except AuthError as e:
+            self.audit(
+                AuditEvent(
+                    event="auth.rejected",
+                    decision="deny",
+                    reason=e.failure.code,
+                    client_id=e.failure.client_id,
+                    request_id=request_id,
+                )
+            )
+            return _unauthorized()
+
+    async def _admit(self, request: Request) -> tuple[Principal, ResolvedAgent] | Response:
+        request_id = uuid.uuid4().hex
+        request.state.request_id = request_id
+        principal = await self._authenticate(request, request_id)
+        if isinstance(principal, Response):
+            return principal
+        alias = request.path_params["alias"]
+        manifest = self.catalog.manifest(alias)
+        if manifest is None:
+            reason = "unknown_agent"
+        else:
+            decision = self.policy.decide(principal, manifest)
+            reason = "" if decision.allowed else decision.reason
+        if reason:
+            self.audit(
+                AuditEvent(
+                    event="access.denied",
+                    decision="deny",
+                    reason=reason,
+                    alias=alias,
+                    request_id=request_id,
+                ).with_principal(principal)
+            )
+            return _not_found()
+        agent = await self.catalog.resolve(alias)
+        if agent is None:
+            self.audit(
+                AuditEvent(
+                    event="access.unavailable",
+                    decision="error",
+                    reason=self.catalog.failure_reason(alias) or "unavailable",
+                    alias=alias,
+                    request_id=request_id,
+                ).with_principal(principal)
+            )
+            return JSONResponse({"error": "agent_unavailable"}, status_code=503)
+        return principal, agent
+
+    async def rpc(self, request: Request) -> Response:
+        admitted = await self._admit(request)
+        if isinstance(admitted, Response):
+            return admitted
+        request.state.principal, request.state.agent = admitted
+        return await self.dispatcher.handle_requests(request)
+
+    async def card(self, request: Request) -> Response:
+        admitted = await self._admit(request)
+        if isinstance(admitted, Response):
+            return admitted
+        _, agent = admitted
+        return JSONResponse(agent_card_to_dict(agent.card), headers={"Cache-Control": "no-store"})
+
+    async def list_agents(self, request: Request) -> Response:
+        """Approved agents the caller may call (REG-005)."""
+        request_id = uuid.uuid4().hex
+        principal = await self._authenticate(request, request_id)
+        if isinstance(principal, Response):
+            return principal
+        items = [
+            {
+                "alias": m.alias,
+                "name": m.name,
+                "card_url": self.catalog.gateway_url(m.alias) + AGENT_CARD_WELL_KNOWN_PATH,
+            }
+            for m in self.catalog.registry.agents.values()
+            if self.policy.decide(principal, m).allowed
+        ]
+        return JSONResponse({"agents": sorted(items, key=lambda i: i["alias"])})
+
+    async def healthz(self, request: Request) -> Response:
+        return JSONResponse({"status": "ok"})
+
+    async def readyz(self, request: Request) -> Response:
+        approved = [m for m in self.catalog.registry.agents.values() if m.state == "approved"]
+        ready = bool(approved)
+        return JSONResponse(
+            {"status": "ready" if ready else "not_ready", "approved_agents": len(approved)},
+            status_code=200 if ready else 503,
+        )
+
+    def routes(self) -> list[Route]:
+        return [
+            Route("/healthz", self.healthz, methods=["GET"]),
+            Route("/readyz", self.readyz, methods=["GET"]),
+            Route("/agents", self.list_agents, methods=["GET"]),
+            Route("/agents/{alias}" + AGENT_CARD_WELL_KNOWN_PATH, self.card, methods=["GET"]),
+            Route("/agents/{alias}", self.rpc, methods=["POST"]),
+        ]

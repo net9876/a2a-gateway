@@ -1,0 +1,69 @@
+"""One audit event per call (AUD-001). JSON lines on the ``a2agw.audit`` logger in M1.
+
+Events never carry tokens or message content (IDN-004): only identifiers, codes and timings.
+"""
+
+from __future__ import annotations
+
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import asdict, dataclass, field
+from datetime import UTC, datetime
+from typing import Literal
+
+from a2agw.identity.principal import Principal
+
+Decision = Literal["allow", "deny", "error"]
+
+audit_log = logging.getLogger("a2agw.audit")
+
+
+@dataclass(slots=True)
+class AuditEvent:
+    event: str
+    """``a2a.call``, ``auth.rejected``, ``access.denied``, ``registry.pin_mismatch``, ..."""
+    decision: Decision
+    reason: str = ""
+    request_id: str = ""
+    caller_kind: str | None = None
+    caller: str | None = None
+    client_id: str | None = None
+    user_id: str | None = None
+    alias: str | None = None
+    method: str | None = None
+    inbound_version: str | None = None
+    outbound_version: str | None = None
+    task_id: str | None = None
+    context_id: str | None = None
+    outcome: str | None = None
+    duration_ms: float | None = None
+    time: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+
+    def with_principal(self, principal: Principal | None) -> AuditEvent:
+        if principal is not None:
+            self.caller_kind = principal.kind
+            self.caller = principal.caller
+            self.client_id = principal.client_id
+            self.user_id = principal.user_id
+        return self
+
+    def to_json(self) -> str:
+        return json.dumps({k: v for k, v in asdict(self).items() if v is not None}, sort_keys=True)
+
+
+AuditSink = Callable[[AuditEvent], None]
+
+
+def log_sink(event: AuditEvent) -> None:
+    audit_log.info(event.to_json())
+
+
+class MemorySink:
+    """Collects events; used by tests."""
+
+    def __init__(self) -> None:
+        self.events: list[AuditEvent] = []
+
+    def __call__(self, event: AuditEvent) -> None:
+        self.events.append(event)

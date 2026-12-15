@@ -1,0 +1,45 @@
+"""Gateway settings from the environment (``A2AGW_*``). Nothing deployment-specific lives in
+``src/`` (NFR-PORT-001): tenant, audiences, URLs and paths are all configuration."""
+
+from __future__ import annotations
+
+from pathlib import Path
+
+from pydantic import Field
+from pydantic_settings import BaseSettings, SettingsConfigDict
+
+
+class Settings(BaseSettings):
+    model_config = SettingsConfigDict(env_prefix="A2AGW_", env_file=".env", extra="ignore")
+
+    public_url: str = "http://127.0.0.1:8080"
+    """Base URL callers use to reach the gateway; agent cards point at ``<public_url>/agents/<alias>``."""
+    registry_dir: Path = Path("registry")
+
+    # Identity (IDN-001, IDN-005). Either an Entra tenant, or a dev issuer with a local JWKS file.
+    tenant_id: str | None = None
+    audiences: list[str] = Field(default_factory=list)
+    issuer: str | None = None
+    jwks_url: str | None = None
+    dev_jwks_file: Path | None = None
+    user_scope: str = "A2A.Access"
+    user_client_ids: list[str] = Field(default_factory=list)
+
+    # Downstream (PROTO-005)
+    request_timeout_seconds: float = 60.0
+    connect_timeout_seconds: float = 5.0
+    card_ttl_seconds: float = 300.0
+
+    def resolved_issuer(self) -> str:
+        if self.issuer:
+            return self.issuer
+        if self.tenant_id:
+            return f"https://login.microsoftonline.com/{self.tenant_id}/v2.0"
+        raise ValueError("set A2AGW_TENANT_ID, or A2AGW_ISSUER with A2AGW_DEV_JWKS_FILE")
+
+    def resolved_jwks_url(self) -> str | None:
+        if self.jwks_url:
+            return self.jwks_url
+        if self.tenant_id and not self.dev_jwks_file:
+            return f"https://login.microsoftonline.com/{self.tenant_id}/discovery/v2.0/keys"
+        return None
