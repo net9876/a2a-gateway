@@ -17,6 +17,10 @@ dependencies = [
     "pyjwt[crypto]>=2.10",
     "pyyaml>=6.0",
     "jsonschema>=4.25",
+    "sqlalchemy[asyncio]>=2",
+    "alembic>=1.16",
+    "asyncpg>=0.30",
+    "aiosqlite>=0.21",
 ]
 
 [project.scripts]

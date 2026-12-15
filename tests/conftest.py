@@ -186,7 +186,7 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     monkeypatch.setenv("ECHO_DOWNSTREAM_TOKEN", DOWNSTREAM_TOKEN)
     clients: list[httpx.AsyncClient] = []
 
-    async def make(**pin_overrides: str) -> Harness:
+    async def make(ownership: Any = None, **pin_overrides: str) -> Harness:
         agents = {
             "echo": create_agent_app(AGENT_URLS["echo"]),
             "legacy": create_agent_app(AGENT_URLS["legacy"], legacy=True),
@@ -213,7 +213,12 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             public_url=GATEWAY, issuer=ISSUER, audiences=[AUDIENCE], user_client_ids=["host-app"]
         )
         app = create_app(
-            settings, registry=registry, http_factory=http_factory, jwks=jwks, audit=audit
+            settings,
+            registry=registry,
+            http_factory=http_factory,
+            jwks=jwks,
+            audit=audit,
+            ownership=ownership,
         )
         gw = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=GATEWAY)
         clients.append(gw)
