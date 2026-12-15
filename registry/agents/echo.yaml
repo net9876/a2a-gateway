@@ -1,0 +1,12 @@
+# Local fixture agent: uv run python examples/echo_agent.py --port 9101
+# Pin printed by: uv run a2agw pin echo
+alias: echo
+name: Echo agent (A2A 1.0 + 0.3)
+owner: platform
+state: approved
+endpoint: http://127.0.0.1:9101/
+card_url: http://127.0.0.1:9101/.well-known/agent-card.json
+card_sha256: 55af138cdc868e567bb8c7a1fa74b7dbf63c88792944dda2e5545f40ce0c0135
+allowed_callers: [demo-orchestrator]
+credential:
+  type: none

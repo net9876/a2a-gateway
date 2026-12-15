@@ -1,0 +1,12 @@
+# Local fixture agent advertising only A2A 0.3:
+#   uv run python examples/echo_agent.py --port 9102 --legacy
+alias: echo-legacy
+name: Echo agent (A2A 0.3 only)
+owner: platform
+state: approved
+endpoint: http://127.0.0.1:9102/
+card_url: http://127.0.0.1:9102/.well-known/agent-card.json
+card_sha256: 40fadce83b94c3f32b4290317a53b36b635d388dc8a5410895e549acc7df5c30
+allowed_callers: [demo-orchestrator]
+credential:
+  type: none

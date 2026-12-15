@@ -1,0 +1,4 @@
+# Local demo caller. Its client ID comes from the environment (NFR-PUB-001).
+name: demo-orchestrator
+description: Local demo client (scripts/demo_client.py) using a dev token.
+client_id_env: A2AGW_CALLER_DEMO_ORCHESTRATOR_CLIENT_ID

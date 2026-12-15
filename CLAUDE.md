@@ -1,0 +1,27 @@
+# CLAUDE.md
+
+A2A Gateway: a governed entry point between A2A callers and many A2A agents. Python, built on `a2a-sdk` (ADR 0001). Design docs: `docs/requirements.md` (requirement IDs), `docs/architecture.md`; the task list is `docs/implementation-brief.md`. Sibling project: `C:\projects\mcp-gateway` (reuse its patterns; copied code names its origin).
+
+## Commands
+
+```bash
+uv sync
+uv run pytest                      # offline: gateway + fixture agents over ASGI
+uv run ruff check . && uv run ruff format --check . && uv run pyright
+uv run a2agw validate              # registry manifests
+uv run a2agw pin <alias>           # fetch a card, print its pin (owner approves changes)
+uv run a2agw serve                 # see README "Local demo" for the dev issuer settings
+```
+
+## Layout
+
+`src/a2agw/`: `dataplane/` (routes, routing `RequestHandler`, downstream clients and card cache), `identity/` (Entra tokens), `policy/` (allow-list; OPA in M2), `tasks/` (ownership store), `registry/` (manifests, card pin and rewrite), `audit/`. Manifests in `registry/`, fixture agent in `examples/`.
+
+## Rules (do not relax without the owner)
+
+- Never forward the caller's token or cookies downstream (IDN-003, SEC-001). No tokens or message content in logs, audit or errors (IDN-004).
+- Default deny. Unknown, not approved and forbidden agents all answer 404; foreign tasks/contexts answer TaskNotFound (AUZ-001, TSK-002/003).
+- Downstream URLs come only from manifests, never from cards (SEC-002).
+- Nothing deployment-specific in `src/`; the repo is publish-safe at every commit (no secrets, GUIDs, emails, internal hostnames). CI runs gitleaks with a GUID rule.
+- Small PRs, one milestone task each, requirement IDs in the PR body, tests marked `@pytest.mark.req("ID")`. Never push to `main` directly. Conventional commit prefixes.
+- No Azure resources until the owner approves M4.
