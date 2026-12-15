@@ -24,7 +24,7 @@ from a2agw.dataplane.downstream import Catalog, ResolvedAgent
 from a2agw.dataplane.handler import STATE_AGENT, STATE_PRINCIPAL, STATE_REQUEST_ID
 from a2agw.identity.principal import Principal
 from a2agw.identity.tokens import AuthError, EntraTokenVerifier
-from a2agw.policy.allowlist import AccessPolicy
+from a2agw.policy.pdp import AccessPolicy, Action, Decision, policy_input, registry_data
 
 log = logging.getLogger(__name__)
 
@@ -66,6 +66,7 @@ class Gateway:
     policy: AccessPolicy
     dispatcher: JsonRpcDispatcher
     audit: AuditSink
+    _policy_loaded: bool = False
 
     async def _authenticate(self, request: Request, request_id: str) -> Principal | Response:
         auth = request.headers.get("authorization", "")
@@ -94,29 +95,41 @@ class Gateway:
             )
             return _unauthorized()
 
-    async def _admit(self, request: Request) -> tuple[Principal, ResolvedAgent] | Response:
+    async def reload_policy_data(self) -> None:
+        """Send the registry to the policy decision point (startup and registry changes)."""
+        await self.policy.load_data(registry_data(self.catalog.registry))
+        self._policy_loaded = True
+
+    async def _decide(
+        self, principal: Principal, action: Action, alias: str, request_id: str
+    ) -> Decision:
+        if not self._policy_loaded:
+            await self.reload_policy_data()
+        return await self.policy.decide(policy_input(principal, action, alias, request_id))
+
+    async def _admit(
+        self, request: Request, action: Action
+    ) -> tuple[Principal, ResolvedAgent] | Response:
         request_id = uuid.uuid4().hex
         request.state.request_id = request_id
         principal = await self._authenticate(request, request_id)
         if isinstance(principal, Response):
             return principal
         alias = request.path_params["alias"]
-        manifest = self.catalog.manifest(alias)
-        if manifest is None:
-            reason = "unknown_agent"
-        else:
-            decision = self.policy.decide(principal, manifest)
-            reason = "" if decision.allowed else decision.reason
-        if reason:
+        decision = await self._decide(principal, action, alias, request_id)
+        if not decision.allow:
             self.audit(
                 AuditEvent(
                     event="access.denied",
                     decision="deny",
-                    reason=reason,
+                    reason=decision.reason,
+                    policy_id=decision.policy_id,
                     alias=alias,
                     request_id=request_id,
                 ).with_principal(principal)
             )
+            if decision.unavailable:  # fail closed, but say it is the gateway (AUZ-003)
+                return JSONResponse({"error": "policy_unavailable"}, status_code=503)
             return _not_found()
         agent = await self.catalog.resolve(alias)
         if agent is None:
@@ -133,14 +146,14 @@ class Gateway:
         return principal, agent
 
     async def rpc(self, request: Request) -> Response:
-        admitted = await self._admit(request)
+        admitted = await self._admit(request, "agent.call")
         if isinstance(admitted, Response):
             return admitted
         request.state.principal, request.state.agent = admitted
         return await self.dispatcher.handle_requests(request)
 
     async def card(self, request: Request) -> Response:
-        admitted = await self._admit(request)
+        admitted = await self._admit(request, "agent.discover")
         if isinstance(admitted, Response):
             return admitted
         _, agent = admitted
@@ -159,7 +172,7 @@ class Gateway:
                 "card_url": self.catalog.gateway_url(m.alias) + AGENT_CARD_WELL_KNOWN_PATH,
             }
             for m in self.catalog.registry.agents.values()
-            if self.policy.decide(principal, m).allowed
+            if (await self._decide(principal, "agent.discover", m.alias, request_id)).allow
         ]
         return JSONResponse({"agents": sorted(items, key=lambda i: i["alias"])})
 

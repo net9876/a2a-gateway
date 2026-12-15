@@ -25,6 +25,7 @@ class AuditEvent:
     """``a2a.call``, ``auth.rejected``, ``access.denied``, ``registry.pin_mismatch``, ..."""
     decision: Decision
     reason: str = ""
+    policy_id: str | None = None
     request_id: str = ""
     caller_kind: str | None = None
     caller: str | None = None

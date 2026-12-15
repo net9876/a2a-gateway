@@ -97,8 +97,8 @@ Priority: **M** must (R1), **S** should (R1 if time allows), **C** could (R2).
 | ID | Requirement | Prio |
 | --- | --- | --- |
 | AUZ-001 | Default deny. A caller may call an agent only if the manifest allows its client ID (`allowed_callers`, IDs by environment variable name) or one of its app roles (`allowed_roles`). A denied call answers exactly like an unknown agent (HTTP 404 on both the card and the RPC endpoint), so existence is not disclosed. | M |
-| AUZ-002 | Per-skill authorization: the caller may name a skill in message metadata; skills outside the manifest's `allowed_skills` are denied. | S |
-| AUZ-003 | Decisions move to OPA (same pattern and fail-closed rule as MCP Gateway: no answer means deny). | C (M2) |
+| AUZ-002 | Per-skill authorization. Open: A2A has no standard field that names the skill a message is for, so there is nothing reliable to enforce yet; see [Q-03]. | S |
+| AUZ-003 | Decisions in OPA (`policies/a2agw`), same pattern and fail-closed rule as MCP Gateway: no answer means deny, answered with 503 `policy_unavailable`. Without `A2AGW_OPA_URL` an in-process allow-list with the same rules and policy IDs decides; a parity test keeps them equal. | M (M2b) |
 | AUZ-004 | Free-form task text is never an authorization input. | M |
 
 ### 4.4 Protocol (PROTO)
@@ -176,4 +176,5 @@ Priority: **M** must (R1), **S** should (R1 if time allows), **C** could (R2).
 - **[A-02]** Push notifications are out of R1.
 - **[A-03]** Azure lab, when approved, follows MCP Gateway's boundaries (`rg-minibank-lab`, separate state key, owner-approved applies).
 - **[Q-01]** Should user-delegated calls (`agent_for_user`, on-behalf-of) be in R1 or R2? Proposed R2.
+- **[Q-03]** Per-skill authorization (AUZ-002): trust a skill ID in message metadata (a convention between our callers), or wait for the protocol to define one? Proposed: wait; revisit at M5.
 - **[Q-02]** Which real agents to onboard first after the fixtures (MiniBank agents, Foundry agents from the AI-500 lab)? Decide at M4.

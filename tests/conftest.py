@@ -76,6 +76,7 @@ class Harness:
     audit: MemorySink
     agents: dict[str, HeaderRecorder]
     registry: Registry
+    app: Any = None
     cards: dict[str, dict[str, Any]] = field(default_factory=dict)
 
     def headers(self, caller: str = "caller-a", version: str | None = "1.0") -> dict[str, str]:
@@ -186,7 +187,7 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     monkeypatch.setenv("ECHO_DOWNSTREAM_TOKEN", DOWNSTREAM_TOKEN)
     clients: list[httpx.AsyncClient] = []
 
-    async def make(ownership: Any = None, **pin_overrides: str) -> Harness:
+    async def make(ownership: Any = None, policy: Any = None, **pin_overrides: str) -> Harness:
         agents = {
             "echo": create_agent_app(AGENT_URLS["echo"]),
             "legacy": create_agent_app(AGENT_URLS["legacy"], legacy=True),
@@ -219,10 +220,13 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             jwks=jwks,
             audit=audit,
             ownership=ownership,
+            policy=policy,
         )
         gw = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url=GATEWAY)
         clients.append(gw)
-        return Harness(gw=gw, keys=keys, audit=audit, agents=agents, registry=registry, cards=cards)
+        return Harness(
+            gw=gw, keys=keys, audit=audit, agents=agents, registry=registry, app=app, cards=cards
+        )
 
     yield make
     for c in clients:

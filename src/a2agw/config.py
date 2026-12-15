@@ -25,6 +25,9 @@ class Settings(BaseSettings):
     user_scope: str = "A2A.Access"
     user_client_ids: list[str] = Field(default_factory=list)
 
+    # Policy (AUZ-003). Unset: in-process allow-list with the same rules.
+    opa_url: str | None = None
+
     # Ownership store (TSK-004). Unset: in memory, single replica only.
     database_url: str | None = None
     task_retention_days: int = 30

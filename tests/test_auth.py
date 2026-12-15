@@ -80,6 +80,7 @@ async def test_suspended_agent_is_unknown(harness: Any) -> None:
 
     h = await harness()
     h.registry.agents["echo"] = replace(h.registry.agents["echo"], state="suspended")
+    await h.app.state.gateway.reload_policy_data()
     assert await _status(h, h.keys.token(CLIENT_IDS["caller-a"])) == 404
 
 
