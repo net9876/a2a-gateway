@@ -56,6 +56,7 @@ from a2a.utils.constants import (
 from a2a.utils.errors import A2AError
 
 from a2agw.audit.events import AuditEvent, AuditSink
+from a2agw.dataplane.delegation import Chain
 from a2agw.dataplane.downstream import ResolvedAgent
 from a2agw.identity.principal import Principal
 from a2agw.tasks.ownership import Owner, OwnershipStore, may_use_context, owns_task
@@ -65,6 +66,7 @@ log = logging.getLogger(__name__)
 STATE_PRINCIPAL = "a2agw.principal"
 STATE_AGENT = "a2agw.agent"
 STATE_REQUEST_ID = "a2agw.request_id"
+STATE_CHAIN = "a2agw.chain"
 STATE_OUTBOUND = "a2agw.outbound_headers"
 """Extra headers for the downstream call, set by the route (never caller headers)."""
 LIST_FANOUT = 8
@@ -175,6 +177,9 @@ class RoutingRequestHandler(RequestHandler):
             inbound_version=str(inbound) if inbound else PROTOCOL_VERSION_0_3,
             outbound_version=agent.outbound_version if isinstance(agent, ResolvedAgent) else None,
         ).with_principal(principal if isinstance(principal, Principal) else None)
+        chain = context.state.get(STATE_CHAIN)
+        if isinstance(chain, Chain):
+            event.root_id, event.depth = chain.root, chain.depth
         return _Call(event=event, started=time.perf_counter())
 
     async def _record(self, owner: Owner, task_id: str, context_id: str) -> None:

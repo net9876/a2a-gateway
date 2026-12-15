@@ -5,7 +5,7 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import Field
+from pydantic import Field, SecretStr
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 
@@ -51,6 +51,15 @@ class Settings(BaseSettings):
     stream_idle_seconds: float = Field(default=300.0, gt=0)
     """Longest gap between two events of a downstream stream."""
     card_ttl_seconds: float = 300.0
+
+    # Delegation chain (DLG-001, ADR 0003)
+    chain_keys: list[SecretStr] = Field(default_factory=list[SecretStr])
+    """HMAC keys for ``A2A-Gateway-Chain``, at least 32 bytes each; the first signs. Every
+    replica needs the same keys. Unset: a random key per process (one replica only)."""
+    chain_ttl_seconds: float = Field(default=3600.0, gt=0)
+    """Lifetime of a delegation chain, counted from its root call."""
+    max_delegation_depth: int = Field(default=4, ge=1, le=32)
+    """Most aliases on one delegation path, the originating agent included."""
 
     def resolved_issuer(self) -> str:
         if self.issuer:

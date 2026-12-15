@@ -37,7 +37,8 @@ async def test_caller_headers_never_reach_the_agent(harness: Any) -> None:
     assert seen
     for request in seen:
         assert "cookie" not in request and "proxy-authorization" not in request
-        assert not any(name.startswith("a2a-gateway-") for name in request)
+        # Only the gateway's own delegation chain (DLG-001), never the caller's headers.
+        assert {n for n in request if n.startswith("a2a-gateway-")} <= {"a2a-gateway-chain"}
         assert "x-caller-secret" not in request
         assert request.get("authorization") != headers["Authorization"]
 

@@ -13,6 +13,7 @@ from a2agw.admin.api import AdminDeps, admin_routes
 from a2agw.audit.chain import AuditChainWriter, ChainedSink
 from a2agw.audit.events import AuditEvent, AuditSink, log_sink
 from a2agw.config import Settings
+from a2agw.dataplane.delegation import ChainSigner
 from a2agw.dataplane.downstream import Catalog, HttpClientFactory, default_http_client_factory
 from a2agw.dataplane.handler import RoutingRequestHandler
 from a2agw.dataplane.routes import Gateway, GatewayContextBuilder
@@ -110,17 +111,23 @@ def create_app(
         request_timeout=settings.request_timeout_seconds,
         stream_idle_timeout=settings.stream_idle_seconds,
     )
+    signer = ChainSigner(
+        [k.get_secret_value() for k in settings.chain_keys],
+        ttl_seconds=settings.chain_ttl_seconds,
+    )
     gateway = Gateway(
         catalog=catalog,
         verifier=build_verifier(settings, lambda: catalog.registry, jwks),
         policy=policy or (OpaPolicy(settings.opa_url) if settings.opa_url else AllowListPolicy()),
         dispatcher=JsonRpcDispatcher(
             request_handler=handler,
-            context_builder=GatewayContextBuilder(),
+            context_builder=GatewayContextBuilder(signer),
             enable_v0_3_compat=True,  # PROTO-001
         ),
         audit=audit,
+        signer=signer,
         max_request_bytes=settings.max_request_bytes,
+        max_delegation_depth=settings.max_delegation_depth,
     )
 
     sync: RegistrySync | None = None

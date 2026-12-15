@@ -37,6 +37,11 @@ class AuditEvent:
     outbound_version: str | None = None
     task_id: str | None = None
     context_id: str | None = None
+    root_id: str | None = None
+    """Delegation root this call belongs to (DLG-001)."""
+    depth: int | None = None
+    """Aliases on the delegation path, this call's target included."""
+
     outcome: str | None = None
     duration_ms: float | None = None
     time: str = field(default_factory=lambda: datetime.now(UTC).isoformat())

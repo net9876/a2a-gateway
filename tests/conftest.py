@@ -8,7 +8,7 @@ import sys
 import time
 import uuid
 from collections.abc import AsyncIterator, Callable
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -19,6 +19,7 @@ import yaml
 from a2a.server.request_handlers.response_helpers import agent_card_to_dict
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
+from pydantic import SecretStr
 
 from a2agw.app import create_app
 from a2agw.audit.events import MemorySink
@@ -40,6 +41,7 @@ KID = "test-1"
 GATEWAY = "http://gw.test"
 CLIENT_IDS = {"caller-a": "client-a", "caller-b": "client-b", "caller-c": "client-c"}
 DOWNSTREAM_TOKEN = "downstream-secret-for-echo"
+CHAIN_KEY = "test-delegation-chain-key-0123456789"
 
 
 @dataclass
@@ -206,9 +208,10 @@ def write_registry(root: Path, registry: Registry) -> None:
     for a in registry.agents.values():
         write_yaml(root / "agents" / f"{a.alias}.yaml", agent_doc(a))
     for c in registry.callers.values():
-        write_yaml(
-            root / "callers" / f"{c.name}.yaml", {"name": c.name, "client_id_env": c.client_id_env}
-        )
+        doc = {"name": c.name, "client_id_env": c.client_id_env}
+        if c.agent is not None:
+            doc["agent"] = c.agent
+        write_yaml(root / "callers" / f"{c.name}.yaml", doc)
 
 
 HarnessFactory = Callable[..., Harness]
@@ -230,6 +233,7 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         database_url: str | None = None,
         registry_dir: Path | None = None,
         settings_extra: dict[str, Any] | None = None,
+        caller_agents: dict[str, str] | None = None,
         **pin_overrides: str,
     ) -> Harness:
         """``card_urls``: where an agent's own card says it lives (default: its manifest
@@ -249,6 +253,12 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             alias: wrap_agent(alias, app) if wrap_agent else app for alias, app in agents.items()
         }
         registry = build_registry(cards, **pin_overrides)
+        if caller_agents:
+            callers = {
+                name: replace(c, agent=caller_agents.get(name))
+                for name, c in registry.callers.items()
+            }
+            registry = replace(registry, callers=callers)
 
         def http_factory(manifest: AgentManifest) -> httpx.AsyncClient:
             c = httpx.AsyncClient(
@@ -271,6 +281,7 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             registry_dir=registry_dir or Path("registry"),
             registry_refresh_seconds=3600,
             audit_chain=False,
+            chain_keys=[SecretStr(CHAIN_KEY)],
             **(settings_extra or {}),
         )
 

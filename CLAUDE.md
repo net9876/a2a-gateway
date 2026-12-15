@@ -32,6 +32,7 @@ A2AGW_TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest tests/test_store.
 - Never forward the caller's token or cookies downstream (IDN-003, SEC-001). No tokens or message content in logs, audit or errors (IDN-004).
 - Default deny. Unknown, not approved and forbidden agents all answer 404; foreign tasks/contexts answer TaskNotFound (AUZ-001, TSK-002/003).
 - Downstream URLs come only from manifests, never from cards (SEC-002).
+- The only gateway header sent downstream is its own signed `A2A-Gateway-Chain` (DLG-001, ADR 0003); a caller's chain is accepted only from the caller whose manifest `agent:` is its holder.
 - Nothing deployment-specific in `src/`; the repo is publish-safe at every commit (no secrets, GUIDs, emails, internal hostnames). CI runs gitleaks with a GUID rule.
 - Small PRs, one milestone task each, requirement IDs in the PR body, tests marked `@pytest.mark.req("ID")`. Never push to `main` directly. Conventional commit prefixes.
 - No Azure resources until the owner approves M4.

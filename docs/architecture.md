@@ -61,6 +61,7 @@ The dispatcher returns the result in the inbound version's wire shape; the clien
 - **D5. Downstream URL from the manifest only.** The downstream card's interface URLs are replaced by the manifest URL before the client is built; a malicious card cannot point the gateway elsewhere (SEC-002).
 - **D6. Same auth model as MCP Gateway.** Same token checks and caller kinds, so one Entra setup serves both gateways.
 - **D7. Approval in Git, registry in the database** (ADR 0002). A merged pull request to `registry/` is the approval; `manifest apply` loads it into PostgreSQL with audited before/after state. The kill switch and the admin API can only make the gateway stricter or apply what is already merged.
+- **D8. Signed delegation chain** (ADR 0003). The gateway sends each downstream call an HMAC-signed `A2A-Gateway-Chain` (root, path, holder); agents pass it back, a caller is bound to the agent it runs, and loops and depth are refused before the call.
 
 ## 5. Deployment (later, needs owner approval)
 
