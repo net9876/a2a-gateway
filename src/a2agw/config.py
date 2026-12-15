@@ -31,6 +31,12 @@ class Settings(BaseSettings):
     # Ownership store (TSK-004). Unset: in memory, single replica only.
     database_url: str | None = None
     task_retention_days: int = 30
+    # Audit hash chain (AUD-002); needs database_url.
+    audit_chain: bool = True
+    audit_chain_flush_seconds: float = Field(default=1.0, gt=0)
+    audit_chain_batch: int = Field(default=500, ge=1, le=10000)
+    audit_chain_max_pending: int = Field(default=100_000, ge=1)
+    audit_export_dir: str | None = None
 
     # Downstream (PROTO-005)
     request_timeout_seconds: float = 60.0

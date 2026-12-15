@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import time
 import uuid
@@ -187,7 +188,9 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     monkeypatch.setenv("ECHO_DOWNSTREAM_TOKEN", DOWNSTREAM_TOKEN)
     clients: list[httpx.AsyncClient] = []
 
-    async def make(ownership: Any = None, policy: Any = None, **pin_overrides: str) -> Harness:
+    async def make(
+        ownership: Any = None, policy: Any = None, audit: Any = None, **pin_overrides: str
+    ) -> Harness:
         agents = {
             "echo": create_agent_app(AGENT_URLS["echo"]),
             "legacy": create_agent_app(AGENT_URLS["legacy"], legacy=True),
@@ -209,7 +212,7 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         async def jwks() -> dict[str, Any]:
             return keys.jwks
 
-        audit = MemorySink()
+        audit = audit if audit is not None else MemorySink()
         settings = Settings(
             public_url=GATEWAY, issuer=ISSUER, audiences=[AUDIENCE], user_client_ids=["host-app"]
         )
@@ -231,3 +234,36 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     yield make
     for c in clients:
         await c.aclose()
+
+
+SQL_TABLES = (
+    "owned_tasks",
+    "owned_contexts",
+    "audit_record",
+    "audit_chain_head",
+    "alembic_version",
+)
+
+
+@pytest.fixture
+async def sql_engine(tmp_path: Path) -> AsyncIterator[Any]:
+    """A migrated database: SQLite in tmp_path, or PostgreSQL from A2AGW_TEST_DATABASE_URL
+    (emptied first)."""
+    from sqlalchemy import text
+
+    from a2agw.store.db import make_engine, upgrade
+
+    url = os.environ.get("A2AGW_TEST_DATABASE_URL") or f"sqlite+aiosqlite:///{tmp_path / 'gw.db'}"
+    engine = make_engine(url)
+    async with engine.begin() as conn:
+        for table in SQL_TABLES:
+            await conn.execute(
+                text(
+                    f"DROP TABLE IF EXISTS {table} CASCADE"
+                    if engine.dialect.name == "postgresql"
+                    else f"DROP TABLE IF EXISTS {table}"
+                )
+            )
+    await upgrade(engine)
+    yield engine
+    await engine.dispose()
