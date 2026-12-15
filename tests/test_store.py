@@ -5,16 +5,12 @@ SQL runs on SQLite by default; CI also runs it on PostgreSQL via A2AGW_TEST_DATA
 
 from __future__ import annotations
 
-import os
-from collections.abc import AsyncIterator
 from datetime import UTC, datetime, timedelta
-from pathlib import Path
 
 import anyio
 import pytest
-from sqlalchemy import text
+from sqlalchemy.ext.asyncio import AsyncEngine
 
-from a2agw.store.db import make_engine, upgrade
 from a2agw.tasks.ownership import InMemoryOwnershipStore, Owner, OwnershipStore
 from a2agw.tasks.sql import SqlOwnershipStore
 
@@ -25,18 +21,10 @@ B = Owner("echo", "agent:client-b")
 
 
 @pytest.fixture(params=["memory", "sql"])
-async def store(request: pytest.FixtureRequest, tmp_path: Path) -> AsyncIterator[OwnershipStore]:
+def store(request: pytest.FixtureRequest, sql_engine: AsyncEngine) -> OwnershipStore:
     if request.param == "memory":
-        yield InMemoryOwnershipStore()
-        return
-    url = os.environ.get("A2AGW_TEST_DATABASE_URL") or f"sqlite+aiosqlite:///{tmp_path / 'o.db'}"
-    engine = make_engine(url)
-    async with engine.begin() as conn:
-        for table in ("owned_tasks", "owned_contexts", "alembic_version"):
-            await conn.execute(text(f"DROP TABLE IF EXISTS {table}"))
-    await upgrade(engine)
-    yield SqlOwnershipStore(engine)
-    await engine.dispose()
+        return InMemoryOwnershipStore()
+    return SqlOwnershipStore(sql_engine)
 
 
 async def test_first_claim_wins(store: OwnershipStore) -> None:

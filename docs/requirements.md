@@ -136,7 +136,7 @@ Priority: **M** must (R1), **S** should (R1 if time allows), **C** could (R2).
 | ID | Requirement | Prio |
 | --- | --- | --- |
 | AUD-001 | One audit event per call: time, request ID, caller (kind, client ID, user OID if any), alias, method, inbound and outbound protocol version, task and context ID, decision and reason code, outcome, duration. No message content, no tokens. | M |
-| AUD-002 | Audit events go to a dedicated logger as JSON lines in M1; hash chain in PostgreSQL and WORM export in M2 (reuse MCP Gateway M6e). | M |
+| AUD-002 | Audit events go to a dedicated logger as JSON lines. With a database (M2c), every line is also appended to a hash chain in PostgreSQL (append-only trigger, chain head printed to the log stream after each batch), verified with `a2agw audit verify` and exported daily as write-once segments plus manifests (`a2agw audit export`, `verify-export`). Export target: local directory now, immutable blob container in M4. | M |
 | OBS-001 | OpenTelemetry spans for the inbound call and the downstream call; W3C `traceparent` passed downstream so traces join with MCP Gateway traces. | M (M3) |
 | OBS-002 | `/healthz` (process) and `/readyz` (registry loaded, at least one approved agent pinned). | M |
 
