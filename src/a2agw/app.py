@@ -21,7 +21,9 @@ from a2agw.identity.tokens import (
     file_jwks_fetcher,
     http_jwks_fetcher,
 )
-from a2agw.policy.allowlist import AccessPolicy, AllowListPolicy
+from a2agw.policy.allowlist import AllowListPolicy
+from a2agw.policy.opa import OpaPolicy
+from a2agw.policy.pdp import AccessPolicy
 from a2agw.registry.manifests import Registry, load_registry
 from a2agw.store.db import make_engine
 from a2agw.tasks.ownership import InMemoryOwnershipStore, OwnershipStore
@@ -83,7 +85,7 @@ def create_app(
     gateway = Gateway(
         catalog=catalog,
         verifier=build_verifier(settings, registry, jwks),
-        policy=policy or AllowListPolicy(),
+        policy=policy or (OpaPolicy(settings.opa_url) if settings.opa_url else AllowListPolicy()),
         dispatcher=JsonRpcDispatcher(
             request_handler=handler,
             context_builder=GatewayContextBuilder(),
@@ -94,8 +96,10 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        await gateway.reload_policy_data()
         yield
         await catalog.aclose()
+        await gateway.policy.aclose()
         if engine is not None:
             await engine.dispose()
 

@@ -14,6 +14,8 @@ uv run a2agw serve                 # see README "Local demo" for the dev issuer 
 # With A2AGW_DATABASE_URL (postgresql+asyncpg://… or sqlite+aiosqlite:///./dev.db):
 uv run a2agw db upgrade            # migrations
 uv run a2agw tasks prune --days 30 # ownership retention
+MSYS_NO_PATHCONV=1 docker run --rm -v "$PWD/policies:/p" openpolicyagent/opa:1.23.2 test /p -v   # Rego tests
+A2AGW_TEST_OPA_URL=http://localhost:8181 uv run pytest tests/test_policy.py   # parity with a running OPA
 A2AGW_TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest tests/test_store.py   # store tests on PostgreSQL
 ```
 

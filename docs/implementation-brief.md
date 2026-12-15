@@ -34,7 +34,7 @@ Small PRs, in this order (plan of 2026-12-15):
 | PR | Scope | Requirements |
 |---|---|---|
 | M2a | SQL ownership store (PostgreSQL; SQLite locally) with Alembic, `a2agw db upgrade`, `a2agw tasks prune`; `ListTasks` from the store | TSK-004, TSK-005 |
-| M2b | OPA policy decision point with fail-closed client, Rego policies and tests; per-skill authorization; async policy port | AUZ-002, AUZ-003 |
+| M2b | OPA policy decision point with fail-closed client, Rego policies and tests, parity with the in-process allow-list; async policy port. Per-skill authorization waits on [Q-03] | AUZ-003 |
 | M2c | Audit hash chain in PostgreSQL and daily export to immutable blob storage (port of MCP Gateway M6e) | AUD-002 |
 | M2d | Security regression test per R1 SEC requirement, CI guard that each has one | SEC-004 |
 | M2e | Registry in PostgreSQL with approval workflow and audited changes; `a2agw manifest apply` | REG-006, REG-007 |
