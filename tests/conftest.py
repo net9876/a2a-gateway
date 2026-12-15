@@ -229,6 +229,7 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         wrap_agent: Callable[[str, Any], Any] | None = None,
         database_url: str | None = None,
         registry_dir: Path | None = None,
+        settings_extra: dict[str, Any] | None = None,
         **pin_overrides: str,
     ) -> Harness:
         """``card_urls``: where an agent's own card says it lives (default: its manifest
@@ -270,7 +271,9 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             registry_dir=registry_dir or Path("registry"),
             registry_refresh_seconds=3600,
             audit_chain=False,
+            **(settings_extra or {}),
         )
+
         if database_url is not None:
             assert registry_dir is not None
             write_registry(registry_dir, registry)

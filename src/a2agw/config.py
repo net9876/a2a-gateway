@@ -42,9 +42,14 @@ class Settings(BaseSettings):
     audit_chain_max_pending: int = Field(default=100_000, ge=1)
     audit_export_dir: str | None = None
 
-    # Downstream (PROTO-005)
-    request_timeout_seconds: float = 60.0
-    connect_timeout_seconds: float = 5.0
+    # Request limits and downstream timeouts (PROTO-005)
+    max_request_bytes: int = Field(default=1024 * 1024, ge=1024)
+    """Largest JSON-RPC request body accepted; larger answers 413."""
+    request_timeout_seconds: float = Field(default=60.0, gt=0)
+    """Deadline for one non-streaming downstream call, connect included."""
+    connect_timeout_seconds: float = Field(default=5.0, gt=0)
+    stream_idle_seconds: float = Field(default=300.0, gt=0)
+    """Longest gap between two events of a downstream stream."""
     card_ttl_seconds: float = 300.0
 
     def resolved_issuer(self) -> str:

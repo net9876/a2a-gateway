@@ -45,6 +45,16 @@ Acceptance: requirements §6 criteria 1 to 6 still pass with the SQL store and O
 
 Signed delegation chain header with depth, loop and fan-out checks (DLG-001/002), admission store with rate, concurrency and per-root-task budgets (BUD-001/002), OpenTelemetry with `traceparent` downstream (OBS-001), request limits and timeouts (PROTO-005).
 
+Small stacked PRs, in this order (plan of 2026-12-15):
+
+| PR | Scope | Requirements |
+|---|---|---|
+| M3a | Request size limit (413), deadline for non-streaming downstream calls, idle timeout between stream events | PROTO-005 |
+| M3b | `A2A-Gateway-Chain`: HMAC-signed root, path and holder; depth and loop checks; a caller is bound to the agent it runs (`agent:` in its manifest) | DLG-001 |
+| M3c | Shared admission store (port of MCP Gateway ADR 0011): per-caller and per-agent rate and concurrency, per-root-task call budget and fan-out; 429 with `Retry-After`, audited | BUD-001, BUD-002, DLG-002 |
+| M3d | OpenTelemetry over OTLP: inbound and downstream spans, `traceparent` sent downstream, `trace_id` in audit | OBS-001 |
+
+
 ### M4: Azure lab (needs owner approval)
 
 Terraform for Container Apps in the MiniBank lab, signed images by digest (NFR-SEC-001), Entra app registrations, Key Vault for downstream credentials; onboard a first real agent ([Q-02]).
