@@ -25,6 +25,10 @@ class Settings(BaseSettings):
     user_scope: str = "A2A.Access"
     user_client_ids: list[str] = Field(default_factory=list)
 
+    # Ownership store (TSK-004). Unset: in memory, single replica only.
+    database_url: str | None = None
+    task_retention_days: int = 30
+
     # Downstream (PROTO-005)
     request_timeout_seconds: float = 60.0
     connect_timeout_seconds: float = 5.0

@@ -9,11 +9,14 @@ and context ownership (TSK-002/003), calls the downstream agent with the gateway
 
 from __future__ import annotations
 
+import base64
+import binascii
 import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator
 from dataclasses import dataclass
 
+import anyio
 from a2a.client.errors import A2AClientError
 from a2a.server.context import ServerCallContext
 from a2a.server.events.event_queue import Event
@@ -28,6 +31,7 @@ from a2a.types import (
     GetTaskRequest,
     InternalError,
     InvalidAgentResponseError,
+    InvalidParamsError,
     ListTaskPushNotificationConfigsRequest,
     ListTaskPushNotificationConfigsResponse,
     ListTasksRequest,
@@ -40,9 +44,13 @@ from a2a.types import (
     Task,
     TaskNotFoundError,
     TaskPushNotificationConfig,
-    UnsupportedOperationError,
 )
-from a2a.utils.constants import PROTOCOL_VERSION_0_3, VERSION_HEADER
+from a2a.utils.constants import (
+    DEFAULT_LIST_TASKS_PAGE_SIZE,
+    MAX_LIST_TASKS_PAGE_SIZE,
+    PROTOCOL_VERSION_0_3,
+    VERSION_HEADER,
+)
 from a2a.utils.errors import A2AError
 
 from a2agw.audit.events import AuditEvent, AuditSink
@@ -55,6 +63,26 @@ log = logging.getLogger(__name__)
 STATE_PRINCIPAL = "a2agw.principal"
 STATE_AGENT = "a2agw.agent"
 STATE_REQUEST_ID = "a2agw.request_id"
+LIST_FANOUT = 8
+"""Concurrent GetTask calls to one agent while answering ListTasks."""
+
+
+def _encode_page_token(offset: int) -> str:
+    return base64.urlsafe_b64encode(f"o:{offset}".encode()).decode().rstrip("=")
+
+
+def _decode_page_token(token: str) -> int:
+    if not token:
+        return 0
+    try:
+        raw = base64.urlsafe_b64decode(token + "=" * (-len(token) % 4)).decode()
+        kind, _, value = raw.partition(":")
+        offset = int(value)
+    except (binascii.Error, UnicodeDecodeError, ValueError):
+        raise InvalidParamsError(message="Invalid pageToken") from None
+    if kind != "o" or offset < 0:
+        raise InvalidParamsError(message="Invalid pageToken")
+    return offset
 
 
 @dataclass(slots=True)
@@ -122,7 +150,7 @@ class RoutingRequestHandler(RequestHandler):
         return _Call(event=event, started=time.perf_counter())
 
     async def _record(self, owner: Owner, task_id: str, context_id: str) -> None:
-        if task_id and not await self._ownership.claim_task(task_id, owner):
+        if task_id and not await self._ownership.claim_task(task_id, owner, context_id):
             # The agent returned a task ID that belongs to another caller. Never show it.
             log.error("agent %s returned a task owned by another caller", owner.alias)
             raise _invalid_response()
@@ -283,10 +311,73 @@ class RoutingRequestHandler(RequestHandler):
     async def on_list_tasks(
         self, params: ListTasksRequest, context: ServerCallContext
     ) -> ListTasksResponse:
-        # Needs the persistent ownership store to filter by caller (TSK-005, M2).
+        """The caller's own tasks for this alias, from the ownership store (TSK-005).
+
+        The agent's own ListTasks is never called: it would list every caller's tasks (the
+        agent sees only the gateway). Pages come from the store, each task is read from the
+        agent with GetTask. Status and timestamp filters apply after the read, so a page can
+        hold fewer tasks than ``pageSize``; ``nextPageToken`` is still correct.
+        """
         call = self._start(context, "ListTasks")
-        call.finish(self._audit, "unsupported", "deny")
-        raise UnsupportedOperationError(message="ListTasks is not available through the gateway")
+        try:
+            _, owner = self._owner(context)
+            limit = params.page_size or DEFAULT_LIST_TASKS_PAGE_SIZE
+            if limit < 0:
+                raise InvalidParamsError(message="pageSize must be positive")
+            limit = min(limit, MAX_LIST_TASKS_PAGE_SIZE)
+            offset = _decode_page_token(params.page_token)
+            page = await self._ownership.list_tasks(
+                owner, context_id=params.context_id, offset=offset, limit=limit
+            )
+            tasks = await self._fetch_tasks(self._agent(context), page.task_ids, params)
+        except Exception as exc:
+            raise self._fail(call, exc) from None
+        resp = ListTasksResponse(tasks=tasks, page_size=limit, total_size=page.total)
+        if offset + limit < page.total:
+            resp.next_page_token = _encode_page_token(offset + limit)
+        call.finish(self._audit, "ok")
+        return resp
+
+    async def _fetch_tasks(
+        self, agent: ResolvedAgent, task_ids: list[str], params: ListTasksRequest
+    ) -> list[Task]:
+        found: dict[str, Task] = {}
+        limiter = anyio.CapacityLimiter(LIST_FANOUT)
+
+        async def fetch(task_id: str) -> None:
+            req = GetTaskRequest(id=task_id)
+            if params.HasField("history_length"):
+                req.history_length = params.history_length
+            async with limiter:
+                try:
+                    found[task_id] = await agent.client.get_task(req)
+                except TaskNotFoundError:
+                    pass  # the agent forgot it (its own retention); skip
+
+        async with anyio.create_task_group() as tg:
+            for task_id in task_ids:
+                tg.start_soon(fetch, task_id)
+
+        after = (
+            params.status_timestamp_after.ToDatetime()
+            if params.HasField("status_timestamp_after")
+            else None
+        )
+        out: list[Task] = []
+        for task_id in task_ids:  # keep the store's newest-first order
+            task = found.get(task_id)
+            if task is None:
+                continue
+            if params.status and task.status.state != params.status:
+                continue
+            if after is not None and (
+                not task.status.HasField("timestamp") or task.status.timestamp.ToDatetime() <= after
+            ):
+                continue
+            if not params.include_artifacts:
+                del task.artifacts[:]
+            out.append(task)
+        return out
 
     # ---- not offered through the gateway in R1 (PROTO-003) --------------------------------
 

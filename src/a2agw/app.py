@@ -6,6 +6,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 
 from a2a.server.routes.jsonrpc_dispatcher import JsonRpcDispatcher
+from sqlalchemy.ext.asyncio import AsyncEngine
 from starlette.applications import Starlette
 
 from a2agw.audit.events import AuditSink, log_sink
@@ -22,7 +23,9 @@ from a2agw.identity.tokens import (
 )
 from a2agw.policy.allowlist import AccessPolicy, AllowListPolicy
 from a2agw.registry.manifests import Registry, load_registry
+from a2agw.store.db import make_engine
 from a2agw.tasks.ownership import InMemoryOwnershipStore, OwnershipStore
+from a2agw.tasks.sql import SqlOwnershipStore
 
 
 def build_verifier(
@@ -69,7 +72,14 @@ def create_app(
         audit=audit,
         card_ttl_seconds=settings.card_ttl_seconds,
     )
-    handler = RoutingRequestHandler(ownership=ownership or InMemoryOwnershipStore(), audit=audit)
+    engine: AsyncEngine | None = None
+    if ownership is None:
+        if settings.database_url:
+            engine = make_engine(settings.database_url)
+            ownership = SqlOwnershipStore(engine)
+        else:
+            ownership = InMemoryOwnershipStore()
+    handler = RoutingRequestHandler(ownership=ownership, audit=audit)
     gateway = Gateway(
         catalog=catalog,
         verifier=build_verifier(settings, registry, jwks),
@@ -86,6 +96,8 @@ def create_app(
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         yield
         await catalog.aclose()
+        if engine is not None:
+            await engine.dispose()
 
     app = Starlette(routes=gateway.routes(), lifespan=lifespan)
     app.state.gateway = gateway

@@ -82,8 +82,6 @@ async def test_streaming(harness: Any, alias: str, version: str) -> None:
 
 async def test_unsupported_methods(harness: Any) -> None:
     h = await harness()
-    body = await h.rpc("echo", "ListTasks", {})
-    assert body["error"]["code"] == -32004
     body = await h.rpc("echo", "GetExtendedAgentCard", {})
     assert body["error"]["code"] == -32007
     body = await h.rpc(

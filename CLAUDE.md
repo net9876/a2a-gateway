@@ -11,6 +11,10 @@ uv run ruff check . && uv run ruff format --check . && uv run pyright
 uv run a2agw validate              # registry manifests
 uv run a2agw pin <alias>           # fetch a card, print its pin (owner approves changes)
 uv run a2agw serve                 # see README "Local demo" for the dev issuer settings
+# With A2AGW_DATABASE_URL (postgresql+asyncpg://… or sqlite+aiosqlite:///./dev.db):
+uv run a2agw db upgrade            # migrations
+uv run a2agw tasks prune --days 30 # ownership retention
+A2AGW_TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest tests/test_store.py   # store tests on PostgreSQL
 ```
 
 ## Layout

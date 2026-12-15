@@ -25,6 +25,16 @@ jobs:
     strategy:
       matrix:
         python: ["3.12", "3.13"]
+    services:
+      postgres:
+        image: postgres:18
+        env:
+          POSTGRES_PASSWORD: ci-only
+          POSTGRES_DB: a2agw
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U postgres" --health-interval 5s
+          --health-timeout 5s --health-retries 10
     steps:
       - uses: actions/checkout@v7
       - uses: astral-sh/setup-uv@v10.4.2
@@ -35,4 +45,8 @@ jobs:
       - run: uv run ruff format --check .
       - run: uv run pyright
       - run: uv run pytest -q
+      - name: store tests on PostgreSQL
+        env:
+          A2AGW_TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci-only@localhost:5432/a2agw
+        run: uv run pytest -q -rs tests/test_store.py
       - run: uv run a2agw validate

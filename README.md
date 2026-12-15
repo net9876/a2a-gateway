@@ -2,7 +2,7 @@
 
 A governed entry point between A2A callers (orchestrators, agents) and a fleet of A2A agents: one place for discovery, caller identity, authorization, task ownership, audit and, later, delegation limits and budgets. It is the A2A counterpart of [MCP Gateway](https://github.com/net9876/mcp-gateway) and uses the same identity, policy and audit patterns.
 
-Status: **M1, local vertical slice.** Not deployed anywhere. Design: [requirements](docs/requirements.md), [architecture](docs/architecture.md), [implementation brief](docs/implementation-brief.md), [ADRs](docs/adr/). Background: [A2A Gateway: architecture, governance and implementation](https://handsonazure.com/a2a-gateway-architecture-governance-implementation/).
+Status: **M2 in progress** (M1 local vertical slice done). Not deployed anywhere. Design: [requirements](docs/requirements.md), [architecture](docs/architecture.md), [implementation brief](docs/implementation-brief.md), [ADRs](docs/adr/). Background: [A2A Gateway: architecture, governance and implementation](https://handsonazure.com/a2a-gateway-architecture-governance-implementation/).
 
 ## What works today
 

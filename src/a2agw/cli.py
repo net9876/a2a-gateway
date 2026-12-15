@@ -49,6 +49,41 @@ async def _pin(alias: str) -> int:
     return 0
 
 
+def _database_url() -> str:
+    url = Settings().database_url
+    if not url:
+        raise SystemExit("set A2AGW_DATABASE_URL")
+    return url
+
+
+async def _db_upgrade() -> int:
+    from a2agw.store.db import make_engine, upgrade
+
+    engine = make_engine(_database_url())
+    try:
+        await upgrade(engine)
+    finally:
+        await engine.dispose()
+    print("database is at the latest revision")
+    return 0
+
+
+async def _prune(days: int | None) -> int:
+    from datetime import UTC, datetime, timedelta
+
+    from a2agw.store.db import make_engine
+    from a2agw.tasks.sql import SqlOwnershipStore
+
+    keep = days if days is not None else Settings().task_retention_days
+    engine = make_engine(_database_url())
+    try:
+        removed = await SqlOwnershipStore(engine).prune(datetime.now(UTC) - timedelta(days=keep))
+    finally:
+        await engine.dispose()
+    print(f"removed {removed} ownership records older than {keep} days")
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(prog="a2agw")
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -58,11 +93,20 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("validate", help="validate registry manifests")
     pin = sub.add_parser("pin", help="fetch an agent's card and print its pin (REG-006)")
     pin.add_argument("alias")
+    db = sub.add_parser("db", help="database commands")
+    db.add_argument("action", choices=["upgrade"])
+    tasks = sub.add_parser("tasks", help="ownership store maintenance")
+    tasks.add_argument("action", choices=["prune"])
+    tasks.add_argument("--days", type=int, default=None, help="keep this many days")
     args = parser.parse_args(argv)
     if args.cmd == "serve":
         return _serve(args)
     if args.cmd == "validate":
         return _validate(args)
+    if args.cmd == "db":
+        return asyncio.run(_db_upgrade())
+    if args.cmd == "tasks":
+        return asyncio.run(_prune(args.days))
     return asyncio.run(_pin(args.alias))
 
 
