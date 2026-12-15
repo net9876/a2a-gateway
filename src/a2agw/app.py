@@ -2,15 +2,16 @@
 
 from __future__ import annotations
 
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
 import anyio
 from a2a.server.routes.jsonrpc_dispatcher import JsonRpcDispatcher
 from starlette.applications import Starlette
 
+from a2agw.admin.api import AdminDeps, admin_routes
 from a2agw.audit.chain import AuditChainWriter, ChainedSink
-from a2agw.audit.events import AuditSink, log_sink
+from a2agw.audit.events import AuditEvent, AuditSink, log_sink
 from a2agw.config import Settings
 from a2agw.dataplane.downstream import Catalog, HttpClientFactory, default_http_client_factory
 from a2agw.dataplane.handler import RoutingRequestHandler
@@ -26,14 +27,17 @@ from a2agw.policy.allowlist import AllowListPolicy
 from a2agw.policy.opa import OpaPolicy
 from a2agw.policy.pdp import AccessPolicy
 from a2agw.registry.manifests import Registry, load_registry
-from a2agw.store.db import make_engine, sessionmaker
+from a2agw.store.db import make_engine, sessionmaker, transaction
+from a2agw.store.registry import Snapshot, apply_all
+from a2agw.store.sync import RegistrySync
 from a2agw.tasks.ownership import InMemoryOwnershipStore, OwnershipStore
 from a2agw.tasks.sql import SqlOwnershipStore
 
 
 def build_verifier(
-    settings: Settings, registry: Registry, jwks: JwksFetcher | None = None
+    settings: Settings, registry: Callable[[], Registry], jwks: JwksFetcher | None = None
 ) -> EntraTokenVerifier:
+    """``registry`` returns the registry in force, so caller changes apply without a restart."""
     if jwks is None:
         if settings.dev_jwks_file:
             jwks = file_jwks_fetcher(settings.dev_jwks_file)
@@ -42,12 +46,21 @@ def build_verifier(
             if not url:
                 raise ValueError("no JWKS source: set A2AGW_TENANT_ID or A2AGW_DEV_JWKS_FILE")
             jwks = http_jwks_fetcher(url)
-    callers = registry.callers_by_client_id()
+    cache: dict[int, dict[str, str]] = {}
+
+    def callers() -> dict[str, str]:
+        current = registry()
+        key = id(current)
+        if key not in cache:
+            cache.clear()
+            cache[key] = current.callers_by_client_id()
+        return cache[key]
+
     return EntraTokenVerifier(
         jwks=JwksCache(jwks),
         issuer=settings.resolved_issuer(),
         audiences=settings.audiences,
-        callers=lambda: callers,
+        callers=callers,
         user_client_ids=settings.user_client_ids,
         user_scope=settings.user_scope,
     )
@@ -64,8 +77,16 @@ def create_app(
     ownership: OwnershipStore | None = None,
 ) -> Starlette:
     settings = settings or Settings()
-    registry = registry or load_registry(settings.registry_dir)
     engine = make_engine(settings.database_url) if settings.database_url else None
+    # With a database and no registry handed in, the registry lives in the database
+    # (REG-007): applied from registry_dir at start-up, then polled for changes.
+    registry_in_db = engine is not None and registry is None
+    if registry is None:
+        registry = (
+            Registry(agents={}, callers={})
+            if registry_in_db
+            else load_registry(settings.registry_dir)
+        )
     chain: AuditChainWriter | None = None
     if engine is not None and settings.audit_chain:  # AUD-002
         chained = ChainedSink(audit, max_pending=settings.audit_chain_max_pending)
@@ -86,7 +107,7 @@ def create_app(
     handler = RoutingRequestHandler(ownership=ownership, audit=audit)
     gateway = Gateway(
         catalog=catalog,
-        verifier=build_verifier(settings, registry, jwks),
+        verifier=build_verifier(settings, lambda: catalog.registry, jwks),
         policy=policy or (OpaPolicy(settings.opa_url) if settings.opa_url else AllowListPolicy()),
         dispatcher=JsonRpcDispatcher(
             request_handler=handler,
@@ -96,12 +117,45 @@ def create_app(
         audit=audit,
     )
 
+    sync: RegistrySync | None = None
+    routes = gateway.routes()
+    if registry_in_db:
+        assert engine is not None
+        sessions = sessionmaker(engine)
+
+        async def on_change(snapshot: Snapshot) -> None:
+            await gateway.replace_registry(snapshot.registry)
+            audit(
+                AuditEvent(
+                    event="registry.reloaded",
+                    decision="allow",
+                    reason=f"generation {snapshot.generation}",
+                )
+            )
+
+        sync = RegistrySync(sessions, on_change)
+        routes += admin_routes(
+            AdminDeps(
+                gateway=gateway, sessions=sessions, sync=sync, registry_dir=settings.registry_dir
+            )
+        )
+
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
-        await gateway.reload_policy_data()
+        if sync is not None and engine is not None:
+            if settings.registry_apply_on_start:
+                async with transaction(sessionmaker(engine)) as session:
+                    await apply_all(
+                        session, settings.registry_dir, actor="system:startup", lock=True
+                    )
+            await sync.refresh(force=True)
+        else:
+            await gateway.reload_policy_data()
         async with anyio.create_task_group() as tg:
             if chain is not None:
                 tg.start_soon(chain.run, settings.audit_chain_flush_seconds)
+            if sync is not None:
+                tg.start_soon(sync.run, settings.registry_refresh_seconds)
             yield
             tg.cancel_scope.cancel()  # the writer flushes what is queued on the way out
         await catalog.aclose()
@@ -109,7 +163,8 @@ def create_app(
         if engine is not None:
             await engine.dispose()
 
-    app = Starlette(routes=gateway.routes(), lifespan=lifespan)
+    app = Starlette(routes=routes, lifespan=lifespan)
     app.state.gateway = gateway
+    app.state.registry_sync = sync
     app.state.audit_chain = chain
     return app

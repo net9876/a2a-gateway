@@ -7,7 +7,7 @@ holds its client ID (``client_id_env``), so the repository stays publish-safe (N
 from __future__ import annotations
 
 import os
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, cast
 from urllib.parse import urlsplit
@@ -115,9 +115,32 @@ class CallerManifest:
 
 
 @dataclass(frozen=True, slots=True)
+class Suspensions:
+    """Active kill-switch entries (REG-007): runtime state, not part of the manifests."""
+
+    agents: frozenset[str] = field(default_factory=frozenset[str])
+    callers: frozenset[str] = field(default_factory=frozenset[str])
+
+
+@dataclass(frozen=True, slots=True)
 class Registry:
     agents: dict[str, AgentManifest]
     callers: dict[str, CallerManifest]
+    suspended: Suspensions = field(default_factory=Suspensions)
+
+    def with_suspensions(self, suspended: Suspensions) -> Registry:
+        """The registry as enforced: a suspended agent is in state ``suspended`` and a
+        suspended caller is in no allow-list, so every policy decision point refuses them
+        even without the gateway's own check (defence in depth)."""
+        agents = {
+            alias: replace(
+                a,
+                state="suspended" if alias in suspended.agents else a.state,
+                allowed_callers=a.allowed_callers - suspended.callers,
+            )
+            for alias, a in self.agents.items()
+        }
+        return Registry(agents=agents, callers=self.callers, suspended=suspended)
 
     def callers_by_client_id(self) -> dict[str, str]:
         """``{client_id: caller name}`` for callers whose client ID is configured."""
@@ -136,20 +159,18 @@ def _load_yaml(path: Path) -> dict[str, Any]:
     return cast(dict[str, Any], data)
 
 
-def _validate(path: Path, data: dict[str, Any], schema: dict[str, Any]) -> None:
+def _validate(source: str, data: dict[str, Any], schema: dict[str, Any]) -> None:
     try:
         jsonschema.validate(data, schema)
     except jsonschema.ValidationError as e:
         loc = "/".join(str(p) for p in e.absolute_path) or "(root)"
-        raise ManifestError(f"{path.name}: {loc}: {e.message}") from None
+        raise ManifestError(f"{source}: {loc}: {e.message}") from None
 
 
-def parse_agent(path: Path, data: dict[str, Any]) -> AgentManifest:
-    _validate(path, data, AGENT_SCHEMA)
-    if path.stem != data["alias"]:
-        raise ManifestError(f"{path.name}: file name must be <alias>.yaml")
+def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
+    _validate(source, data, AGENT_SCHEMA)
     if urlsplit(data["card_url"]).netloc != urlsplit(data["endpoint"]).netloc:
-        raise ManifestError(f"{path.name}: card_url and endpoint must use the same host (SEC-003)")
+        raise ManifestError(f"{source}: card_url and endpoint must use the same host (SEC-003)")
     cred = cast(dict[str, str], data.get("credential") or {"type": "none"})
     return AgentManifest(
         alias=data["alias"],
@@ -165,23 +186,51 @@ def parse_agent(path: Path, data: dict[str, Any]) -> AgentManifest:
     )
 
 
-def load_registry(root: Path) -> Registry:
-    """Load and cross-check every manifest under ``root`` (``agents/``, ``callers/``)."""
-    callers: dict[str, CallerManifest] = {}
+def parse_caller(source: str, data: dict[str, Any]) -> CallerManifest:
+    _validate(source, data, CALLER_SCHEMA)
+    return CallerManifest(name=data["name"], client_id_env=data["client_id_env"])
+
+
+@dataclass(frozen=True, slots=True)
+class Documents:
+    """Raw manifest documents, keyed by alias (agents) and name (callers)."""
+
+    agents: dict[str, dict[str, Any]]
+    callers: dict[str, dict[str, Any]]
+
+
+def read_documents(root: Path) -> Documents:
+    """Read ``agents/*.yaml`` and ``callers/*.yaml``; the file name must match the key."""
+    callers: dict[str, dict[str, Any]] = {}
     for path in sorted((root / "callers").glob("*.yaml")):
         data = _load_yaml(path)
-        _validate(path, data, CALLER_SCHEMA)
+        _validate(path.name, data, CALLER_SCHEMA)
         if path.stem != data["name"]:
             raise ManifestError(f"{path.name}: file name must be <name>.yaml")
-        callers[data["name"]] = CallerManifest(
-            name=data["name"], client_id_env=data["client_id_env"]
-        )
-
-    agents: dict[str, AgentManifest] = {}
+        callers[data["name"]] = data
+    agents: dict[str, dict[str, Any]] = {}
     for path in sorted((root / "agents").glob("*.yaml")):
-        agent = parse_agent(path, _load_yaml(path))
+        data = _load_yaml(path)
+        _validate(path.name, data, AGENT_SCHEMA)
+        if path.stem != data["alias"]:
+            raise ManifestError(f"{path.name}: file name must be <alias>.yaml")
+        agents[data["alias"]] = data
+    return Documents(agents=agents, callers=callers)
+
+
+def build_registry(docs: Documents) -> Registry:
+    """Parse and cross-check documents (from files or from the registry database)."""
+    callers = {name: parse_caller(f"callers/{name}", d) for name, d in docs.callers.items()}
+    agents: dict[str, AgentManifest] = {}
+    for alias, d in docs.agents.items():
+        agent = parse_agent(f"agents/{alias}", d)
         unknown = agent.allowed_callers - callers.keys()
         if unknown:
-            raise ManifestError(f"{path.name}: unknown callers {sorted(unknown)}")
-        agents[agent.alias] = agent
+            raise ManifestError(f"agents/{alias}: unknown callers {sorted(unknown)}")
+        agents[alias] = agent
     return Registry(agents=agents, callers=callers)
+
+
+def load_registry(root: Path) -> Registry:
+    """Load and cross-check every manifest under ``root`` (``agents/``, ``callers/``)."""
+    return build_registry(read_documents(root))

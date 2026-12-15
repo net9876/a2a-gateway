@@ -46,7 +46,11 @@ async def _pin(alias: str) -> int:
         resp = await client.get(agent.card_url)
         resp.raise_for_status()
         pin = card_pin(resp.json())
-    status = "unchanged" if pin == agent.card_sha256 else "CHANGED: owner approval needed"
+    status = (
+        "unchanged"
+        if pin == agent.card_sha256
+        else "CHANGED: approve by updating card_sha256 in a pull request, then manifest apply"
+    )
     print(f"{alias}: card_sha256: {pin} ({status})")
     return 0
 
@@ -84,6 +88,62 @@ async def _prune(days: int | None) -> int:
         await engine.dispose()
     print(f"removed {removed} ownership records older than {keep} days")
     return 0
+
+
+def _cli_actor() -> str:
+    import getpass
+
+    try:
+        return f"cli:{getpass.getuser()}"
+    except Exception:
+        return "cli:unknown"
+
+
+async def _registry(args: argparse.Namespace) -> int:
+    """Registry in the database (REG-007): apply, kill switch, change history."""
+    from a2agw.registry.manifests import ManifestError
+    from a2agw.store import registry as store
+    from a2agw.store.db import make_engine, sessionmaker, transaction
+
+    engine = make_engine(_database_url())
+    sessions = sessionmaker(engine)
+    actor = _cli_actor()
+    try:
+        if args.cmd == "manifest":
+            async with sessions() as s:
+                async with s.begin():
+                    result = await store.apply_all(
+                        s, Settings().registry_dir, actor=actor, lock=True
+                    )
+                    if args.dry_run:
+                        await s.rollback()
+            for line in result.changes or ["no changes"]:
+                print(line)
+            if args.dry_run and result.changed:
+                print("(dry run: nothing written)")
+            return 0
+        if args.cmd == "suspend":
+            async with transaction(sessions) as s:
+                row = await store.suspend(
+                    s, args.kind, args.target, reason=args.reason, actor=actor
+                )
+                out: object = store.suspension_view(row)
+        elif args.cmd == "reinstate":
+            async with transaction(sessions) as s:
+                out = store.suspension_view(await store.lift(s, args.id, actor=actor))
+        elif args.cmd == "suspensions":
+            async with sessions() as s:
+                out = [store.suspension_view(r) for r in await store.active(s)]
+        else:
+            async with sessions() as s:
+                out = [store.change_view(r) for r in await store.changes(s, args.limit)]
+        print(json.dumps(out, indent=2))
+        return 0
+    except (store.RegistryStoreError, ManifestError) as exc:
+        print(f"error: {exc}", file=sys.stderr)
+        return 1
+    finally:
+        await engine.dispose()
 
 
 def _anchor(value: str) -> tuple[int, str]:
@@ -188,7 +248,21 @@ def main(argv: list[str] | None = None) -> int:
     ae.add_argument("--cutoff", default=None, help="ISO time; default: start of the UTC day")
     ax = aud.add_parser("verify-export", help="recompute an export from its files alone")
     ax.add_argument("source", nargs="?", default=None, metavar="DIR")
+    manifest = sub.add_parser("manifest", help="registry database (REG-007)")
+    manifest.add_argument("action", choices=["apply"])
+    manifest.add_argument("--dry-run", action="store_true", help="show changes, write nothing")
+    sus = sub.add_parser("suspend", help="kill switch: refuse an agent or a caller everywhere")
+    sus.add_argument("kind", choices=["agent", "caller"])
+    sus.add_argument("target", help="agent alias or caller name")
+    sus.add_argument("--reason", required=True)
+    rein = sub.add_parser("reinstate", help="lift a suspension")
+    rein.add_argument("id", type=int)
+    sub.add_parser("suspensions", help="list active suspensions")
+    chg = sub.add_parser("changes", help="recent registry and kill-switch changes")
+    chg.add_argument("--limit", type=int, default=20)
     args = parser.parse_args(argv)
+    if args.cmd in ("manifest", "suspend", "reinstate", "suspensions", "changes"):
+        return asyncio.run(_registry(args))
     if args.cmd == "serve":
         return _serve(args)
     if args.cmd == "validate":

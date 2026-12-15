@@ -37,7 +37,7 @@ Small PRs, in this order (plan of 2026-12-15):
 | M2b | OPA policy decision point with fail-closed client, Rego policies and tests, parity with the in-process allow-list; async policy port. Per-skill authorization waits on [Q-03] | AUZ-003 |
 | M2c | Audit hash chain in PostgreSQL and daily export (port of MCP Gateway M6e); write-once directory target now, blob container with WORM policy in M4 | AUD-002 |
 | M2d | Security regression test per R1 SEC requirement, CI guard that each has one | SEC-004 |
-| M2e | Registry in PostgreSQL with approval workflow and audited changes; `a2agw manifest apply` | REG-006, REG-007 |
+| M2e | Registry in PostgreSQL; approval = merged pull request, `a2agw manifest apply` with state-transition checks and audited changes; kill switch for agents and callers; admin API `/admin/v1` (`A2a.Admin`); replicas poll a generation counter (ADR 0002) | REG-006, REG-007 |
 
 Acceptance: requirements §6 criteria 1 to 6 still pass with the SQL store and OPA; two gateway replicas sharing one database agree on task ownership.
 

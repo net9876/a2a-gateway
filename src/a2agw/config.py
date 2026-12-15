@@ -31,6 +31,10 @@ class Settings(BaseSettings):
     # Ownership store (TSK-004). Unset: in memory, single replica only.
     database_url: str | None = None
     task_retention_days: int = 30
+    # Registry in the database (REG-007); used when database_url is set.
+    registry_apply_on_start: bool = True
+    """Apply ``registry_dir`` to the database at start-up (a merged PR is the approval)."""
+    registry_refresh_seconds: float = Field(default=10.0, gt=0)
     # Audit hash chain (AUD-002); needs database_url.
     audit_chain: bool = True
     audit_chain_flush_seconds: float = Field(default=1.0, gt=0)
