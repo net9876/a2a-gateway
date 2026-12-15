@@ -189,21 +189,32 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
     clients: list[httpx.AsyncClient] = []
 
     async def make(
-        ownership: Any = None, policy: Any = None, audit: Any = None, **pin_overrides: str
+        ownership: Any = None,
+        policy: Any = None,
+        audit: Any = None,
+        card_urls: dict[str, str] | None = None,
+        wrap_agent: Callable[[str, Any], Any] | None = None,
+        **pin_overrides: str,
     ) -> Harness:
+        """``card_urls``: where an agent's own card says it lives (default: its manifest
+        endpoint). ``wrap_agent(alias, app)``: ASGI middleware in front of an agent."""
+        urls = {**AGENT_URLS, **(card_urls or {})}
         agents = {
-            "echo": create_agent_app(AGENT_URLS["echo"]),
-            "legacy": create_agent_app(AGENT_URLS["legacy"], legacy=True),
+            "echo": create_agent_app(urls["echo"]),
+            "legacy": create_agent_app(urls["legacy"], legacy=True),
         }
         cards = {
-            "echo": agent_card_to_dict(make_card(AGENT_URLS["echo"])),
-            "legacy": agent_card_to_dict(make_card(AGENT_URLS["legacy"], legacy=True)),
+            "echo": agent_card_to_dict(make_card(urls["echo"])),
+            "legacy": agent_card_to_dict(make_card(urls["legacy"], legacy=True)),
+        }
+        served: dict[str, Any] = {
+            alias: wrap_agent(alias, app) if wrap_agent else app for alias, app in agents.items()
         }
         registry = build_registry(cards, **pin_overrides)
 
         def http_factory(manifest: AgentManifest) -> httpx.AsyncClient:
             c = httpx.AsyncClient(
-                transport=httpx.ASGITransport(app=agents[manifest.alias]),
+                transport=httpx.ASGITransport(app=served[manifest.alias]),
                 headers={"Authorization": "Bearer must-be-replaced"},
             )
             clients.append(c)

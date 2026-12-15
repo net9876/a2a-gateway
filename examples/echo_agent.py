@@ -81,15 +81,19 @@ def make_card(url: str, *, legacy: bool = False) -> AgentCard:
 
 
 class HeaderRecorder:
-    """ASGI middleware that keeps the Authorization headers the agent received."""
+    """ASGI middleware that keeps the headers the agent received (tests: SEC-001..003)."""
 
     def __init__(self, app: ASGIApp) -> None:
         self.app = app
         self.authorization: list[str | None] = []
+        self.requests: list[dict[str, str]] = []
+        """Headers of every request, lower-case names; ``host`` says where it was sent."""
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http":
-            self.authorization.append(Request(scope).headers.get("authorization"))
+            headers = Request(scope).headers
+            self.authorization.append(headers.get("authorization"))
+            self.requests.append({k.lower(): v for k, v in headers.items()})
         await self.app(scope, receive, send)
 
 
