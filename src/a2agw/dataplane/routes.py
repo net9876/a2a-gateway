@@ -25,11 +25,14 @@ from a2agw.dataplane.handler import STATE_AGENT, STATE_PRINCIPAL, STATE_REQUEST_
 from a2agw.identity.principal import Principal
 from a2agw.identity.tokens import AuthError, EntraTokenVerifier
 from a2agw.policy.pdp import AccessPolicy, Action, Decision, policy_input, registry_data
+from a2agw.registry.manifests import Registry
 
 log = logging.getLogger(__name__)
 
 # Never handed to the handler, the policy input or the audit (IDN-004, SEC-001).
 _STRIPPED_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
+
+SUSPENDED = "a2agw.suspended"
 
 
 class GatewayContextBuilder(ServerCallContextBuilder):
@@ -68,7 +71,7 @@ class Gateway:
     audit: AuditSink
     _policy_loaded: bool = False
 
-    async def _authenticate(self, request: Request, request_id: str) -> Principal | Response:
+    async def authenticate(self, request: Request, request_id: str) -> Principal | Response:
         auth = request.headers.get("authorization", "")
         scheme, _, token = auth.partition(" ")
         if scheme.lower() != "bearer" or not token:
@@ -95,6 +98,20 @@ class Gateway:
             )
             return _unauthorized()
 
+    async def replace_registry(self, registry: Registry) -> None:
+        """Enforce a new registry snapshot (REG-007): catalog, then policy data."""
+        self.catalog.replace_registry(registry)
+        await self.reload_policy_data()
+
+    def _suspended(self, principal: Principal, alias: str) -> str | None:
+        """Kill switch, checked before the policy decision point (REG-007)."""
+        suspended = self.catalog.registry.suspended
+        if alias in suspended.agents:
+            return "agent is suspended"
+        if principal.caller is not None and principal.caller in suspended.callers:
+            return "caller is suspended"
+        return None
+
     async def reload_policy_data(self) -> None:
         """Send the registry to the policy decision point (startup and registry changes)."""
         await self.policy.load_data(registry_data(self.catalog.registry))
@@ -103,6 +120,9 @@ class Gateway:
     async def _decide(
         self, principal: Principal, action: Action, alias: str, request_id: str
     ) -> Decision:
+        reason = self._suspended(principal, alias)
+        if reason is not None:
+            return Decision(False, SUSPENDED, reason)
         if not self._policy_loaded:
             await self.reload_policy_data()
         return await self.policy.decide(policy_input(principal, action, alias, request_id))
@@ -112,7 +132,7 @@ class Gateway:
     ) -> tuple[Principal, ResolvedAgent] | Response:
         request_id = uuid.uuid4().hex
         request.state.request_id = request_id
-        principal = await self._authenticate(request, request_id)
+        principal = await self.authenticate(request, request_id)
         if isinstance(principal, Response):
             return principal
         alias = request.path_params["alias"]
@@ -162,7 +182,7 @@ class Gateway:
     async def list_agents(self, request: Request) -> Response:
         """Approved agents the caller may call (REG-005)."""
         request_id = uuid.uuid4().hex
-        principal = await self._authenticate(request, request_id)
+        principal = await self.authenticate(request, request_id)
         if isinstance(principal, Response):
             return principal
         items = [

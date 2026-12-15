@@ -79,7 +79,7 @@ Priority: **M** must (R1), **S** should (R1 if time allows), **C** could (R2).
 | REG-004 | The gateway serves `GET /agents/{alias}/.well-known/agent-card.json`: the pinned card with `supportedInterfaces` rewritten to the gateway URL (1.0 and 0.3 JSON-RPC entries), the 0.3 top-level fields derived from them, and `securitySchemes` replaced by the gateway's own. The downstream address never appears. | M |
 | REG-005 | `GET /agents` lists the approved agents the caller is allowed to call (alias, name, description, skills). Requires authentication. | S |
 | REG-006 | Card pin refresh with a CLI (`a2agw card pin <alias>`) that prints the new pin and a diff summary for the owner to approve. | S |
-| REG-007 | Registry in PostgreSQL with approval workflow and audit of changes (as MCP Gateway M2). | C |
+| REG-007 | Registry in PostgreSQL with approval workflow and audit of changes (as MCP Gateway M2). Approval is a reviewed, merged pull request to `registry/`; `a2agw manifest apply` loads it with state-transition checks and records every change (actor, before, after). Kill switch for agents and callers on every replica; admin API `/admin/v1` for registered callers with the `A2a.Admin` role (ADR 0002). | C |
 | REG-008 | Verify card JWS `signatures` against keys the owner pinned in the manifest. | C |
 
 ### 4.2 Identity (IDN)

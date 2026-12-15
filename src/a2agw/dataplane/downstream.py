@@ -190,6 +190,19 @@ class Catalog:
                 self._retired.append(client)
         return None
 
+    def replace_registry(self, registry: Registry) -> None:
+        """Switch to a new registry (REG-007). Agents whose manifest changed or vanished are
+        dropped from the cache and resolved again from their new manifest on next use."""
+        for alias, current in list(self._agents.items()):
+            if registry.agents.get(alias) != current.manifest:
+                del self._agents[alias]
+                if current.http not in self._retired:
+                    self._retired.append(current.http)
+        for alias in list(self._failures):
+            if registry.agents.get(alias) != self.registry.agents.get(alias):
+                del self._failures[alias]
+        self.registry = registry
+
     def failure_reason(self, alias: str) -> str | None:
         failure = self._failures.get(alias)
         return failure.reason if failure else None

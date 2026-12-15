@@ -15,15 +15,17 @@ uv run a2agw serve                 # see README "Local demo" for the dev issuer 
 uv run a2agw db upgrade            # migrations
 uv run a2agw tasks prune --days 30 # ownership retention
 uv run a2agw audit verify          # recompute the audit hash chain (AUD-002)
+uv run a2agw manifest apply [--dry-run]   # load registry/ into the database (REG-007)
+uv run a2agw suspend agent|caller <name> --reason "…"   # kill switch; reinstate <id>, suspensions, changes
 uv run a2agw audit export --to ./audit-export && uv run a2agw audit verify-export ./audit-export
 MSYS_NO_PATHCONV=1 docker run --rm -v "$PWD/policies:/p" openpolicyagent/opa:1.23.2 test /p -v   # Rego tests
 A2AGW_TEST_OPA_URL=http://localhost:8181 uv run pytest tests/test_policy.py   # parity with a running OPA
-A2AGW_TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest tests/test_store.py   # store tests on PostgreSQL
+A2AGW_TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest tests/test_store.py tests/test_registry_db.py   # SQL tests on PostgreSQL
 ```
 
 ## Layout
 
-`src/a2agw/`: `dataplane/` (routes, routing `RequestHandler`, downstream clients and card cache), `identity/` (Entra tokens), `policy/` (allow-list; OPA in M2), `tasks/` (ownership store), `registry/` (manifests, card pin and rewrite), `audit/`. Manifests in `registry/`, fixture agent in `examples/`.
+`src/a2agw/`: `admin/` (admin API), `store/` (database, migrations, registry apply and kill switch), `dataplane/` (routes, routing `RequestHandler`, downstream clients and card cache), `identity/` (Entra tokens), `policy/` (allow-list; OPA in M2), `tasks/` (ownership store), `registry/` (manifests, card pin and rewrite), `audit/`. Manifests in `registry/`, fixture agent in `examples/`.
 
 ## Rules (do not relax without the owner)
 

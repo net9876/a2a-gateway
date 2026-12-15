@@ -15,6 +15,7 @@ from typing import Any
 import httpx
 import jwt
 import pytest
+import yaml
 from a2a.server.request_handlers.response_helpers import agent_card_to_dict
 from cryptography.hazmat.primitives.asymmetric import rsa
 from jwt.algorithms import RSAAlgorithm
@@ -178,6 +179,38 @@ def build_registry(cards: dict[str, dict[str, Any]], **pin_overrides: str) -> Re
     return Registry(agents=agents, callers=callers)
 
 
+def agent_doc(a: AgentManifest) -> dict[str, Any]:
+    doc: dict[str, Any] = {
+        "alias": a.alias,
+        "name": a.name,
+        "owner": a.owner,
+        "state": a.state,
+        "endpoint": a.endpoint,
+        "card_url": a.card_url,
+        "card_sha256": a.card_sha256,
+        "allowed_callers": sorted(a.allowed_callers),
+        "allowed_roles": sorted(a.allowed_roles),
+        "credential": {"type": a.credential.type}
+        | ({"env": a.credential.env} if a.credential.env else {}),
+    }
+    return doc
+
+
+def write_yaml(path: Path, doc: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(yaml.safe_dump(doc, sort_keys=False), encoding="utf-8")
+
+
+def write_registry(root: Path, registry: Registry) -> None:
+    """Write a registry as manifests, as a merged pull request would leave them."""
+    for a in registry.agents.values():
+        write_yaml(root / "agents" / f"{a.alias}.yaml", agent_doc(a))
+    for c in registry.callers.values():
+        write_yaml(
+            root / "callers" / f"{c.name}.yaml", {"name": c.name, "client_id_env": c.client_id_env}
+        )
+
+
 HarnessFactory = Callable[..., Harness]
 
 
@@ -194,10 +227,14 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         audit: Any = None,
         card_urls: dict[str, str] | None = None,
         wrap_agent: Callable[[str, Any], Any] | None = None,
+        database_url: str | None = None,
+        registry_dir: Path | None = None,
         **pin_overrides: str,
     ) -> Harness:
         """``card_urls``: where an agent's own card says it lives (default: its manifest
-        endpoint). ``wrap_agent(alias, app)``: ASGI middleware in front of an agent."""
+        endpoint). ``wrap_agent(alias, app)``: ASGI middleware in front of an agent.
+        ``database_url`` + ``registry_dir``: the registry is written there as YAML and the
+        gateway keeps it in the database (REG-007); run the app's lifespan in the test."""
         urls = {**AGENT_URLS, **(card_urls or {})}
         agents = {
             "echo": create_agent_app(urls["echo"]),
@@ -225,11 +262,21 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
 
         audit = audit if audit is not None else MemorySink()
         settings = Settings(
-            public_url=GATEWAY, issuer=ISSUER, audiences=[AUDIENCE], user_client_ids=["host-app"]
+            public_url=GATEWAY,
+            issuer=ISSUER,
+            audiences=[AUDIENCE],
+            user_client_ids=["host-app"],
+            database_url=database_url,
+            registry_dir=registry_dir or Path("registry"),
+            registry_refresh_seconds=3600,
+            audit_chain=False,
         )
+        if database_url is not None:
+            assert registry_dir is not None
+            write_registry(registry_dir, registry)
         app = create_app(
             settings,
-            registry=registry,
+            registry=None if database_url is not None else registry,
             http_factory=http_factory,
             jwks=jwks,
             audit=audit,
@@ -248,6 +295,11 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
 
 
 SQL_TABLES = (
+    "registry_agent",
+    "registry_caller",
+    "suspension",
+    "admin_audit",
+    "registry_state",
     "owned_tasks",
     "owned_contexts",
     "audit_record",

@@ -60,6 +60,7 @@ The dispatcher returns the result in the inbound version's wire shape; the clien
 - **D4. Card pin = SHA-256 of the JCS-canonical card without `signatures`.** Detects any change in skills, interfaces or security schemes. A changed card needs an owner-approved new pin (REG-006).
 - **D5. Downstream URL from the manifest only.** The downstream card's interface URLs are replaced by the manifest URL before the client is built; a malicious card cannot point the gateway elsewhere (SEC-002).
 - **D6. Same auth model as MCP Gateway.** Same token checks and caller kinds, so one Entra setup serves both gateways.
+- **D7. Approval in Git, registry in the database** (ADR 0002). A merged pull request to `registry/` is the approval; `manifest apply` loads it into PostgreSQL with audited before/after state. The kill switch and the admin API can only make the gateway stricter or apply what is already merged.
 
 ## 5. Deployment (later, needs owner approval)
 
