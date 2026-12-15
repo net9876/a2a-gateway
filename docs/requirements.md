@@ -1,0 +1,179 @@
+# A2A Gateway: Requirements Specification
+
+| Field | Value |
+| --- | --- |
+| Document | `docs/requirements.md` |
+| Version | 0.1.0 |
+| Date | 2026-12-15 |
+| Owner | Andrey |
+| Status | Draft. Assumptions are marked **[A-nn]**, open questions **[Q-nn]** |
+| Companion documents | `docs/architecture.md`, `docs/implementation-brief.md`, `docs/adr/` (this document is the source of the requirement IDs the others trace to) |
+| Conceptual baseline | [A2A Gateway: architecture, governance and implementation](https://handsonazure.com/a2a-gateway-architecture-governance-implementation/) (2026-12-13). The article is a concept, not a tested specification; where it and this document differ, this document wins. |
+
+---
+
+## 1. Purpose and scope
+
+### 1.1 Purpose
+
+An enterprise **A2A Gateway**: a Python service between A2A clients (orchestrators and agents) and a governed fleet of A2A agents. It is the single control point for agent discovery, caller identity, authorization, task ownership, delegation limits, budgets, audit and telemetry for agent-to-agent traffic. It is the A2A counterpart of [MCP Gateway](https://github.com/net9876/mcp-gateway) and reuses its identity, policy, audit and telemetry patterns.
+
+### 1.2 In scope
+
+- A private **registry** of approved agents: owner, Agent Card pin, allowed callers, lifecycle state.
+- **Discovery**: the gateway serves a rewritten Agent Card for every approved agent; callers never need the downstream address.
+- **Authentication** of callers (Entra ID tokens) and **authorization** (default deny; allow-list in M1, OPA in M2).
+- **Protocol compatibility**: A2A 1.0 and 0.3 on the inbound side from the first release, translated to whatever the downstream agent supports.
+- **Task ownership and isolation**: a caller can only see, continue, cancel or subscribe to its own tasks and contexts.
+- **Delegation controls**: depth, fan-out, loop detection, budgets and concurrency (M3).
+- **Audit and telemetry**: one audit event per call, OpenTelemetry traces correlated with MCP Gateway.
+- Deployment on **Azure** later (separate owner approval), portable design.
+
+### 1.3 Out of scope (this release)
+
+- Building business agents. The repository ships only test fixtures (`examples/`).
+- LLM inference routing or token metering of model calls.
+- A public agent registry or marketplace.
+- gRPC and HTTP+JSON bindings (R2; JSON-RPC over HTTP only in R1) [A-01].
+- Push notifications (webhooks) to callers: an egress channel that needs its own controls; rejected with `PushNotificationNotSupportedError` until R2 [A-02].
+- Any Azure deployment in M0 to M2.
+
+## 2. Verified protocol baseline
+
+Verified on 2026-12-15 against the specification at <https://a2a-protocol.org/latest/specification/>, the v1.0 change notes at <https://a2a-protocol.org/latest/whats-new-v1/> and the installed `a2a-sdk` 1.4.1 source.
+
+| Item | A2A 1.0 | A2A 0.3 |
+| --- | --- | --- |
+| Version signal | `A2A-Version: 1.0` header | header absent or `0.3`; an empty header **means 0.3** |
+| JSON-RPC methods | `SendMessage`, `SendStreamingMessage`, `GetTask`, `ListTasks`, `CancelTask`, `SubscribeToTask`, `Create/Get/List/DeleteTaskPushNotificationConfig`, `GetExtendedAgentCard` | `message/send`, `message/stream`, `tasks/get`, `tasks/cancel`, `tasks/resubscribe`, `tasks/pushNotificationConfig/*`, `agent/getAuthenticatedExtendedCard` |
+| Agent Card endpoints | `supportedInterfaces[]` (`url`, `protocolBinding`, `protocolVersion`, `tenant`); first entry preferred | top-level `url`, `protocolVersion`, `preferredTransport`, `additionalInterfaces` |
+| Well-known card path | `/.well-known/agent-card.json` | same |
+| Enums | `TASK_STATE_COMPLETED`, `ROLE_USER` | `completed`, `user` |
+| Polymorphism | member name (`text`, `url`, `data`, `raw`; `statusUpdate`, `artifactUpdate`) | `kind` discriminator |
+| Card signatures | `signatures[]`: JWS over the JCS-canonical card (RFC 7515, RFC 8785) | same field |
+| A2A errors | -32001 TaskNotFound … -32009 VersionNotSupported | -32001 … -32006 |
+
+`a2a-sdk` 1.4.1 serves both versions on one JSON-RPC endpoint (`enable_v0_3_compat`), serves a card that carries both the 1.0 and the 0.3 fields, and its client picks a 0.3 or 1.0 transport from the downstream card. The gateway builds on that instead of writing its own translators (ADR 0001).
+
+## 3. Actors
+
+| Actor | Description |
+| --- | --- |
+| Caller | An orchestrator or agent that calls an agent through the gateway. Authenticated as an Entra application (app-only token) or as a user through a registered host (delegated token). |
+| Downstream agent | An A2A server registered in the gateway. It sees the gateway as its only client. |
+| Agent owner | Accountable person for a registered agent; approves its card pin and callers. |
+| Platform operator | Runs the gateway, applies registry changes, uses the kill switch. |
+| Auditor | Reads audit evidence. |
+
+## 4. Functional requirements
+
+Priority: **M** must (R1), **S** should (R1 if time allows), **C** could (R2).
+
+### 4.1 Registry and discovery (REG)
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| REG-001 | Agents are registered by manifest (YAML in `registry/agents/`), validated against a JSON schema at startup and in CI. A manifest names alias, owner, downstream card URL, card pin, allowed callers, downstream credential, state. | M |
+| REG-002 | Only agents in state `approved` are reachable. Every other state (`pending`, `suspended`, `retired`) answers like an unknown agent. | M |
+| REG-003 | **Card pinning**: the gateway fetches the downstream card, canonicalises it (JCS, RFC 8785, `signatures` excluded) and compares its SHA-256 with the manifest pin. On mismatch the agent is unavailable (fail closed) and an audit event is written. | M |
+| REG-004 | The gateway serves `GET /agents/{alias}/.well-known/agent-card.json`: the pinned card with `supportedInterfaces` rewritten to the gateway URL (1.0 and 0.3 JSON-RPC entries), the 0.3 top-level fields derived from them, and `securitySchemes` replaced by the gateway's own. The downstream address never appears. | M |
+| REG-005 | `GET /agents` lists the approved agents the caller is allowed to call (alias, name, description, skills). Requires authentication. | S |
+| REG-006 | Card pin refresh with a CLI (`a2agw card pin <alias>`) that prints the new pin and a diff summary for the owner to approve. | S |
+| REG-007 | Registry in PostgreSQL with approval workflow and audit of changes (as MCP Gateway M2). | C |
+| REG-008 | Verify card JWS `signatures` against keys the owner pinned in the manifest. | C |
+
+### 4.2 Identity (IDN)
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| IDN-001 | Every call except `/healthz` and `/readyz` needs a bearer token. Entra ID v2 tokens: signature (RS256, JWKS with rotation), issuer, audience, expiry with leeway. Failure: HTTP 401 with `WWW-Authenticate`, no detail on the reason. | M |
+| IDN-002 | Caller kinds as in MCP Gateway ADR 0016: `agent` (app-only token, `azp` registered as a caller) and `user` (delegated token from a registered host, `scp` contains the gateway scope). `agent_for_user` is R2. | M |
+| IDN-003 | The caller's token is **never** forwarded downstream. The gateway uses a destination-specific credential per agent (none, static bearer from an environment variable in the lab, Entra client credentials / managed identity in Azure). | M |
+| IDN-004 | Tokens never appear in logs, audit events, policy input or error messages. | M |
+| IDN-005 | A local development issuer (RSA key generated by `scripts/dev_token.py`) is accepted only when configured; it is never the default. | M |
+
+### 4.3 Authorization (AUZ)
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| AUZ-001 | Default deny. A caller may call an agent only if the manifest allows its client ID (`allowed_callers`, IDs by environment variable name) or one of its app roles (`allowed_roles`). A denied call answers exactly like an unknown agent (HTTP 404 on both the card and the RPC endpoint), so existence is not disclosed. | M |
+| AUZ-002 | Per-skill authorization: the caller may name a skill in message metadata; skills outside the manifest's `allowed_skills` are denied. | S |
+| AUZ-003 | Decisions move to OPA (same pattern and fail-closed rule as MCP Gateway: no answer means deny). | C (M2) |
+| AUZ-004 | Free-form task text is never an authorization input. | M |
+
+### 4.4 Protocol (PROTO)
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| PROTO-001 | Inbound A2A 1.0 and 0.3 over JSON-RPC on the same endpoint `POST /agents/{alias}`; the version comes from `A2A-Version` (absent = 0.3). Other versions: `VersionNotSupportedError`. | M |
+| PROTO-002 | Outbound version chosen from the downstream card: 1.0 if offered, else 0.3. Any inbound version works with any downstream version. | M |
+| PROTO-003 | Supported methods: send, streaming send (SSE), get task, cancel task, subscribe to task. `ListTasks` is answered from the gateway's ownership store (R1: `UnsupportedOperationError` until M2). Push notification methods: `PushNotificationNotSupportedError`. Extended card: `ExtendedAgentCardNotConfiguredError`. | M |
+| PROTO-004 | Downstream errors keep their A2A error code; transport failures become `InternalError` with a generic message. | M |
+| PROTO-005 | Request size limit (default 1 MiB) and downstream timeouts (connect 5 s, request 60 s, stream idle 300 s), all configurable. | S |
+| PROTO-006 | HTTP+JSON and gRPC bindings. | C |
+
+### 4.5 Tasks and contexts (TSK)
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| TSK-001 | The gateway records the owner (caller principal) and agent alias of every task and context ID it sees in a response. | M |
+| TSK-002 | `GetTask`, `CancelTask`, `SubscribeToTask` on a task the caller does not own, or that belongs to another alias, return `TaskNotFoundError` (no disclosure). | M |
+| TSK-003 | A message that names a `taskId` or `contextId` owned by another caller is rejected with `TaskNotFoundError` before it reaches the agent. | M |
+| TSK-004 | Ownership store behind a port: in memory (M1), PostgreSQL (M2), with retention. | M |
+| TSK-005 | `ListTasks` returns only the caller's tasks for that alias. | S (M2) |
+
+### 4.6 Delegation, budgets, concurrency (DLG, BUD)
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| DLG-001 | A delegation chain header (`A2A-Gateway-Chain`, signed by the gateway) carries depth and the aliases already on the path; the gateway rejects depth above the limit (default 4) and loops (alias already on the path). | M (M3) |
+| DLG-002 | Fan-out limit per root task (default 16 concurrent child calls). | M (M3) |
+| BUD-001 | Per caller and per agent: requests per minute, concurrent tasks, and a per-root-task call budget, enforced atomically with the shared admission store pattern from MCP Gateway (ADR 0011 there). | M (M3) |
+| BUD-002 | Exceeded limits answer HTTP 429 with `Retry-After` and are audited. | M (M3) |
+
+### 4.7 Audit and observability (AUD, OBS)
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| AUD-001 | One audit event per call: time, request ID, caller (kind, client ID, user OID if any), alias, method, inbound and outbound protocol version, task and context ID, decision and reason code, outcome, duration. No message content, no tokens. | M |
+| AUD-002 | Audit events go to a dedicated logger as JSON lines in M1; hash chain in PostgreSQL and WORM export in M2 (reuse MCP Gateway M6e). | M |
+| OBS-001 | OpenTelemetry spans for the inbound call and the downstream call; W3C `traceparent` passed downstream so traces join with MCP Gateway traces. | M (M3) |
+| OBS-002 | `/healthz` (process) and `/readyz` (registry loaded, at least one approved agent pinned). | M |
+
+### 4.8 Security (SEC)
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| SEC-001 | The gateway never forwards caller `Authorization`, cookies or `A2A-Gateway-*` headers downstream. | M |
+| SEC-002 | Downstream URLs come only from manifests; a card that points its interfaces at another host is used only through the manifest URL host (no card-driven SSRF). | M |
+| SEC-003 | Egress allow-list per agent (host of the manifest URL). | M |
+| SEC-004 | Every R1 SEC requirement has a negative test (CI guard as MCP Gateway M6g). | M (M2) |
+| SEC-005 | DLP on message parts (secrets, PAN) reusing MCP Gateway's DLP rules. | C |
+
+## 5. Non-functional requirements
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| NFR-PERF-001 | Gateway overhead p95 under 20 ms for a non-streaming call in the lab (excluding the agent). | S |
+| NFR-SEC-001 | Images signed (cosign keyless) and deployed by digest, as MCP Gateway. | M (M4) |
+| NFR-PORT-001 | Nothing deployment-specific in `src/`: tenant, audience, hostnames come from configuration. | M |
+| NFR-PUB-001 | The repository is publish-safe at every commit (no secrets, tenant/subscription/object GUIDs, emails, internal hostnames); CI runs gitleaks with a GUID rule. | M |
+| NFR-TEST-001 | Offline test suite runs without network: gateway and fixture agents in one process over ASGI. | M |
+
+## 6. Acceptance criteria (R1)
+
+1. A 0.3 client and a 1.0 client each complete send, get and cancel through the gateway against a 1.0 agent and against a 0.3-only agent (4 combinations), streaming included. (PROTO-001/002/003)
+2. Unauthenticated, wrong-audience, expired and unknown-caller tokens are rejected with 401; a valid caller not on the allow-list gets the same answer as for an unknown agent. (IDN-001/002, AUZ-001)
+3. Caller B cannot get, cancel, subscribe to or continue caller A's task or context. (TSK-002/003)
+4. A downstream card that changes after pinning makes the agent unavailable and writes an audit event. (REG-003)
+5. The downstream agent never receives the caller's token; it receives only the gateway's credential. (IDN-003, SEC-001)
+6. Every call produces exactly one audit event with the fields of AUD-001 and no token or message content. (AUD-001, IDN-004)
+7. Delegation depth, loop and fan-out limits and budgets reject with the documented codes (M3).
+
+## 7. Assumptions and open questions
+
+- **[A-01]** JSON-RPC is the only binding in R1; the SDK makes adding HTTP+JSON cheap later.
+- **[A-02]** Push notifications are out of R1.
+- **[A-03]** Azure lab, when approved, follows MCP Gateway's boundaries (`rg-minibank-lab`, separate state key, owner-approved applies).
+- **[Q-01]** Should user-delegated calls (`agent_for_user`, on-behalf-of) be in R1 or R2? Proposed R2.
+- **[Q-02]** Which real agents to onboard first after the fixtures (MiniBank agents, Foundry agents from the AI-500 lab)? Decide at M4.
