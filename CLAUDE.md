@@ -13,7 +13,7 @@ uv run a2agw pin <alias>           # fetch a card, print its pin (owner approves
 uv run a2agw serve                 # see README "Local demo" for the dev issuer settings
 # With A2AGW_DATABASE_URL (postgresql+asyncpg://… or sqlite+aiosqlite:///./dev.db):
 uv run a2agw db upgrade            # migrations
-uv run a2agw tasks prune --days 30 # ownership retention
+uv run a2agw tasks prune --days 30 # ownership retention; also expired admission budgets/leases
 uv run a2agw audit verify          # recompute the audit hash chain (AUD-002)
 uv run a2agw manifest apply [--dry-run]   # load registry/ into the database (REG-007)
 uv run a2agw suspend agent|caller <name> --reason "…"   # kill switch; reinstate <id>, suspensions, changes

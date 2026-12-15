@@ -5,8 +5,10 @@ from __future__ import annotations
 
 from pathlib import Path
 
-from pydantic import Field, SecretStr
+from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from a2agw.dataplane.limits import Rate
 
 
 class Settings(BaseSettings):
@@ -60,6 +62,37 @@ class Settings(BaseSettings):
     """Lifetime of a delegation chain, counted from its root call."""
     max_delegation_depth: int = Field(default=4, ge=1, le=32)
     """Most aliases on one delegation path, the originating agent included."""
+
+    # Traffic control (BUD-001, BUD-002, DLG-002). Counted in the database when
+    # database_url is set (shared by replicas), else in memory (one replica only).
+    # An empty value turns that limit off.
+    caller_rate: str | None = "120/min"
+    """Calls per caller (one agent, or one user through one app), to all agents."""
+    caller_concurrency: int | None = Field(default=32, ge=1)
+    agent_rate: str | None = "600/min"
+    """Calls to one agent, all callers together (protects the agent)."""
+    agent_concurrency: int | None = Field(default=64, ge=1)
+    root_call_budget: int | None = Field(default=256, ge=1)
+    """Calls one delegation root may cause in total, itself included."""
+    root_fanout: int | None = Field(default=16, ge=1)
+    """Child calls of one root in flight at once (DLG-002)."""
+    admission_lease_seconds: float = Field(default=900.0, gt=0)
+    """A concurrency slot is freed after this long if its replica died mid-call."""
+
+    @field_validator("caller_rate", "agent_rate", mode="before")
+    @classmethod
+    def _rate(cls, value: object) -> object:
+        if value is None or (isinstance(value, str) and not value.strip()):
+            return None
+        Rate.parse(str(value))  # raises with a readable message
+        return value
+
+    @field_validator(
+        "caller_concurrency", "agent_concurrency", "root_call_budget", "root_fanout", mode="before"
+    )
+    @classmethod
+    def _optional_int(cls, value: object) -> object:
+        return None if isinstance(value, str) and not value.strip() else value
 
     def resolved_issuer(self) -> str:
         if self.issuer:

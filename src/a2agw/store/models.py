@@ -5,7 +5,7 @@ from __future__ import annotations
 from datetime import UTC, datetime
 from typing import Any
 
-from sqlalchemy import JSON, BigInteger, DateTime, Index, Integer, String, Text
+from sqlalchemy import JSON, BigInteger, DateTime, Float, Index, Integer, String, Text
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column
 
 
@@ -130,3 +130,26 @@ class RegistryState(Base):
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     generation: Mapped[int] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class AdmissionCounter(Base):
+    """Shared rate and budget counters (BUD-001; MCP Gateway ADR 0011). ``key`` names the
+    counter, e.g. ``r|caller/agent:client-a|120/min``; ``a``/``b`` are its state (see
+    ``dataplane/admission.py``). One row per counter, not per window."""
+
+    __tablename__ = "admission_counter"
+
+    key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    a: Mapped[float | None] = mapped_column(Float, nullable=True)
+    b: Mapped[float] = mapped_column(Float, default=0.0)
+
+
+class AdmissionLease(Base):
+    """A call in flight under a concurrency limit. One row per (counter, lease);
+    ``expires_at`` (epoch seconds) frees the slot if a replica dies."""
+
+    __tablename__ = "admission_lease"
+
+    counter_key: Mapped[str] = mapped_column(String(512), primary_key=True)
+    lease_id: Mapped[str] = mapped_column(String(64), primary_key=True, index=True)
+    expires_at: Mapped[float] = mapped_column(Float, nullable=False)

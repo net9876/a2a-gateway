@@ -8,9 +8,12 @@ unavailable) → request size (413, PROTO-005) → a2a-sdk dispatcher.
 from __future__ import annotations
 
 import logging
+import math
 import uuid
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 
+import anyio
 from a2a.server.context import ServerCallContext
 from a2a.server.request_handlers.response_helpers import agent_card_to_dict
 from a2a.server.routes.common import ServerCallContextBuilder
@@ -19,9 +22,16 @@ from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
 
 from a2agw.audit.events import AuditEvent, AuditSink
 from a2agw.dataplane import delegation
+from a2agw.dataplane.admission import (
+    AdmissionStore,
+    AdmissionUnavailable,
+    Refusal,
+    TrafficLimits,
+)
 from a2agw.dataplane.delegation import Chain, ChainSigner, Rejection
 from a2agw.dataplane.downstream import Catalog, ResolvedAgent
 from a2agw.dataplane.handler import (
@@ -87,6 +97,30 @@ class _TooLarge(Exception):
     pass
 
 
+_LIMIT_ERRORS = {
+    "rate": "rate_limited",
+    "concurrency": "concurrency_limited",
+    "budget": "budget_exhausted",
+}
+
+
+class _AfterResponse(Response):
+    """Runs ``after`` once the wrapped response has been sent, streams included, or the
+    client went away: frees the call's concurrency slots (BUD-001)."""
+
+    def __init__(self, inner: Response, after: Callable[[], Awaitable[None]]) -> None:
+        self._inner = inner
+        self._after = after
+        self.status_code = inner.status_code
+        self.background = None
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        try:
+            await self._inner(scope, receive, send)
+        finally:
+            await self._after()
+
+
 async def _read_body(request: Request, limit: int) -> None:
     """Read the body once, refusing it past ``limit`` bytes without buffering the rest
     (PROTO-005). The SDK dispatcher then reads the cached body."""
@@ -114,6 +148,8 @@ class Gateway:
     dispatcher: JsonRpcDispatcher
     audit: AuditSink
     signer: ChainSigner
+    admission: AdmissionStore
+    limits: TrafficLimits
     max_request_bytes: int = 1024 * 1024
     max_delegation_depth: int = 4
     _policy_loaded: bool = False
@@ -266,8 +302,75 @@ class Gateway:
                 ).with_principal(principal)
             )
             return JSONResponse({"error": "request_too_large"}, status_code=413)
+        limited = await self._limit(request, principal, agent.manifest.alias)
+        if isinstance(limited, Response):
+            return limited
+        lease_id = limited
+
+        async def release() -> None:
+            if lease_id is None:
+                return
+            with anyio.CancelScope(shield=True):
+                try:
+                    await self.admission.release(lease_id)
+                except AdmissionUnavailable:
+                    # The lease expires on its own (admission_lease_seconds).
+                    log.warning("could not release an admission lease")
+
         request.state.principal, request.state.agent = principal, agent
-        return await self.dispatcher.handle_requests(request)
+        try:
+            response = await self.dispatcher.handle_requests(request)
+        except BaseException:
+            await release()
+            raise
+        return _AfterResponse(response, release) if lease_id is not None else response
+
+    async def _limit(
+        self, request: Request, principal: Principal, alias: str
+    ) -> str | Response | None:
+        """Admission (BUD-001/002, DLG-002): debit every limit that applies, or refuse with
+        429 and ``Retry-After``. Returns the lease ID to release when the call ends."""
+        chain: Chain | None = getattr(request.state, "chain", None)
+        scopes = self.limits.scopes(
+            principal.key,
+            alias,
+            chain.root if chain is not None else None,
+            chain.depth if chain is not None else 0,
+            chain.expires if chain is not None else 0.0,
+        )
+        if not scopes:
+            return None
+        lease_id = uuid.uuid4().hex if any(s.concurrency is not None for s in scopes) else None
+        event = AuditEvent(
+            event="access.limited",
+            decision="deny",
+            alias=alias,
+            request_id=request.state.request_id,
+            root_id=chain.root if chain is not None else None,
+            depth=chain.depth if chain is not None else None,
+        ).with_principal(principal)
+        try:
+            refusal: Refusal | None = await self.admission.admit(
+                scopes, lease_id=lease_id, lease_ttl=self.limits.lease_seconds
+            )
+        except AdmissionUnavailable:
+            event.event, event.decision, event.reason = (
+                "admission.unavailable",
+                "error",
+                "store_unavailable",
+            )
+            self.audit(event)
+            return JSONResponse({"error": "admission_unavailable"}, status_code=503)
+        if refusal is None:
+            return lease_id
+        event.reason = f"{refusal.scope} {refusal.limit}"
+        event.policy_id = f"a2agw.limit.{refusal.kind}"
+        self.audit(event)
+        return JSONResponse(
+            {"error": _LIMIT_ERRORS[refusal.kind], "scope": refusal.scope},
+            status_code=429,
+            headers={"Retry-After": str(max(1, math.ceil(refusal.retry_after_seconds)))},
+        )
 
     async def card(self, request: Request) -> Response:
         admitted = await self._admit(request, "agent.discover")

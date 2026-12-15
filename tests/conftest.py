@@ -309,6 +309,8 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
 
 
 SQL_TABLES = (
+    "admission_counter",
+    "admission_lease",
     "registry_agent",
     "registry_caller",
     "suspension",

@@ -77,16 +77,19 @@ async def _db_upgrade() -> int:
 async def _prune(days: int | None) -> int:
     from datetime import timedelta
 
-    from a2agw.store.db import make_engine
+    from a2agw.dataplane.admission import SqlAdmissionStore
+    from a2agw.store.db import make_engine, sessionmaker
     from a2agw.tasks.sql import SqlOwnershipStore
 
     keep = days if days is not None else Settings().task_retention_days
     engine = make_engine(_database_url())
     try:
         removed = await SqlOwnershipStore(engine).prune(datetime.now(UTC) - timedelta(days=keep))
+        expired = await SqlAdmissionStore(sessionmaker(engine)).prune()
     finally:
         await engine.dispose()
     print(f"removed {removed} ownership records older than {keep} days")
+    print(f"removed {expired} expired admission budgets and leases")
     return 0
 
 
