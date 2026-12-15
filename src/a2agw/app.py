@@ -9,6 +9,7 @@ import anyio
 from a2a.server.routes.jsonrpc_dispatcher import JsonRpcDispatcher
 from starlette.applications import Starlette
 
+from a2agw import telemetry
 from a2agw.admin.api import AdminDeps, admin_routes
 from a2agw.audit.chain import AuditChainWriter, ChainedSink
 from a2agw.audit.events import AuditEvent, AuditSink, log_sink
@@ -176,6 +177,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        telemetry.configure()  # OBS-001: only when OTEL_EXPORTER_OTLP_* is set
         if sync is not None and engine is not None:
             if settings.registry_apply_on_start:
                 async with transaction(sessionmaker(engine)) as session:

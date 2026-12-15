@@ -12,6 +12,7 @@ from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
 from typing import Any, Literal
 
+from a2agw.dataplane.tracing import current_trace_id
 from a2agw.identity.principal import Principal
 
 Decision = Literal["allow", "deny", "error"]
@@ -37,6 +38,8 @@ class AuditEvent:
     outbound_version: str | None = None
     task_id: str | None = None
     context_id: str | None = None
+    trace_id: str | None = field(default_factory=current_trace_id)
+    """W3C trace ID of the request, when there is one (OBS-001)."""
     root_id: str | None = None
     """Delegation root this call belongs to (DLG-001)."""
     depth: int | None = None
