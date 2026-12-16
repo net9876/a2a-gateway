@@ -16,6 +16,7 @@ import logging
 import time
 from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 from dataclasses import dataclass
+from typing import cast
 
 import anyio
 from a2a.client import ClientCallContext
@@ -54,8 +55,10 @@ from a2a.utils.constants import (
     VERSION_HEADER,
 )
 from a2a.utils.errors import A2AError
+from opentelemetry.trace import Span
 
 from a2agw.audit.events import AuditEvent, AuditSink
+from a2agw.dataplane import tracing
 from a2agw.dataplane.delegation import Chain
 from a2agw.dataplane.downstream import ResolvedAgent
 from a2agw.identity.principal import Principal
@@ -93,15 +96,18 @@ def _decode_page_token(token: str) -> int:
 
 @dataclass(slots=True)
 class _Call:
-    """Per-call audit bookkeeping."""
+    """Per-call audit bookkeeping and the downstream span (OBS-001)."""
 
     event: AuditEvent
     started: float
+    span: Span
+    trace_headers: dict[str, str]
 
     def finish(self, sink: AuditSink, outcome: str, decision: str = "allow") -> None:
         self.event.outcome = outcome
         self.event.decision = decision  # type: ignore[assignment]
         self.event.duration_ms = round((time.perf_counter() - self.started) * 1000, 2)
+        tracing.end_downstream(self.span, outcome)
         sink(self.event)
 
 
@@ -140,12 +146,19 @@ class RoutingRequestHandler(RequestHandler):
             raise InternalError(message="No agent resolved for this call")
         return agent
 
-    def _client_context(self, context: ServerCallContext, *, stream: bool) -> ClientCallContext:
-        """Per-call options for the downstream client. A stream's timeout applies to each
-        read, so it is the idle limit between events (PROTO-005)."""
-        headers = context.state.get(STATE_OUTBOUND)
+    def _client_context(
+        self, context: ServerCallContext, call: _Call, *, stream: bool
+    ) -> ClientCallContext:
+        """Per-call options for the downstream client: the gateway's own headers (delegation
+        chain, trace context) and, for a stream, a read timeout that is the idle limit
+        between events (PROTO-005)."""
+        headers: dict[str, str] = {}
+        outbound = context.state.get(STATE_OUTBOUND)
+        if isinstance(outbound, dict):
+            headers.update(cast(dict[str, str], outbound))
+        headers.update(call.trace_headers)
         return ClientCallContext(
-            service_parameters=dict(headers) if isinstance(headers, dict) and headers else None,
+            service_parameters=headers or None,
             timeout=self._stream_idle_timeout if stream else None,
         )
 
@@ -180,7 +193,11 @@ class RoutingRequestHandler(RequestHandler):
         chain = context.state.get(STATE_CHAIN)
         if isinstance(chain, Chain):
             event.root_id, event.depth = chain.root, chain.depth
-        return _Call(event=event, started=time.perf_counter())
+        tracing.annotate(method=method)
+        span, trace_headers = tracing.start_downstream(event.alias or "", method)
+        return _Call(
+            event=event, started=time.perf_counter(), span=span, trace_headers=trace_headers
+        )
 
     async def _record(self, owner: Owner, task_id: str, context_id: str) -> None:
         if task_id and not await self._ownership.claim_task(task_id, owner, context_id):
@@ -227,7 +244,7 @@ class RoutingRequestHandler(RequestHandler):
             await self._check_message(params, owner, call)
             result: Task | Message | None = None
             client = self._agent(context).client
-            options = self._client_context(context, stream=False)
+            options = self._client_context(context, call, stream=False)
             with anyio.fail_after(self._request_timeout):
                 async for event in client.send_message(params, context=options):
                     if event.HasField("task"):
@@ -259,7 +276,7 @@ class RoutingRequestHandler(RequestHandler):
         except Exception as exc:
             raise self._fail(call, exc) from None
         upstream = self._agent(context).stream_client.send_message(
-            params, context=self._client_context(context, stream=True)
+            params, context=self._client_context(context, call, stream=True)
         )
         async for event in self._relay(upstream, owner, call):
             yield event
@@ -276,7 +293,7 @@ class RoutingRequestHandler(RequestHandler):
         except Exception as exc:
             raise self._fail(call, exc) from None
         upstream = self._agent(context).stream_client.subscribe(
-            params, context=self._client_context(context, stream=True)
+            params, context=self._client_context(context, call, stream=True)
         )
         async for event in self._relay(upstream, owner, call):
             yield event
@@ -343,7 +360,7 @@ class RoutingRequestHandler(RequestHandler):
                 raise _not_found()
             task = await self._bounded(
                 self._agent(context).client.get_task(
-                    params, context=self._client_context(context, stream=False)
+                    params, context=self._client_context(context, call, stream=False)
                 )
             )
         except Exception as exc:
@@ -363,7 +380,7 @@ class RoutingRequestHandler(RequestHandler):
                 raise _not_found()
             task = await self._bounded(
                 self._agent(context).client.cancel_task(
-                    params, context=self._client_context(context, stream=False)
+                    params, context=self._client_context(context, call, stream=False)
                 )
             )
         except Exception as exc:
@@ -397,7 +414,7 @@ class RoutingRequestHandler(RequestHandler):
                 self._agent(context),
                 page.task_ids,
                 params,
-                self._client_context(context, stream=False),
+                self._client_context(context, call, stream=False),
             )
         except Exception as exc:
             raise self._fail(call, exc) from None

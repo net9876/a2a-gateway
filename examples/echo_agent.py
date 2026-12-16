@@ -113,11 +113,15 @@ def main() -> None:
     import uvicorn
 
     parser = argparse.ArgumentParser()
+    parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=9101)
     parser.add_argument("--legacy", action="store_true", help="advertise only A2A 0.3")
+    parser.add_argument(
+        "--url", default=None, help="URL the card advertises (default http://127.0.0.1:<port>/)"
+    )
     args = parser.parse_args()
-    url = f"http://127.0.0.1:{args.port}/"
-    uvicorn.run(create_agent_app(url, legacy=args.legacy), host="127.0.0.1", port=args.port)
+    url = args.url or f"http://127.0.0.1:{args.port}/"
+    uvicorn.run(create_agent_app(url, legacy=args.legacy), host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

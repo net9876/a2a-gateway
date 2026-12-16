@@ -25,7 +25,7 @@ from starlette.routing import Route
 from starlette.types import Receive, Scope, Send
 
 from a2agw.audit.events import AuditEvent, AuditSink
-from a2agw.dataplane import delegation
+from a2agw.dataplane import delegation, tracing
 from a2agw.dataplane.admission import (
     AdmissionStore,
     AdmissionUnavailable,
@@ -283,8 +283,30 @@ class Gateway:
             return JSONResponse({"error": result.code}, status_code=result.status)
         return result
 
-    async def rpc(self, request: Request) -> Response:
+    async def _traced(
+        self, request: Request, endpoint: Callable[[Request], Awaitable[Response]]
+    ) -> Response:
+        """Run ``endpoint`` inside the request span (OBS-001). The span ends once the
+        response has been sent, so a stream is measured to its end."""
+        span, token = tracing.start_request(request.headers, request.path_params["alias"])
+        try:
+            response = await endpoint(request)
+        except BaseException:
+            tracing.end_request(span, token, 500)
+            raise
 
+        async def end() -> None:
+            tracing.end_request(span, token, response.status_code)
+
+        return _AfterResponse(response, end)
+
+    async def rpc(self, request: Request) -> Response:
+        return await self._traced(request, self._rpc)
+
+    async def card(self, request: Request) -> Response:
+        return await self._traced(request, self._card)
+
+    async def _rpc(self, request: Request) -> Response:
         admitted = await self._admit(request, "agent.call")
         if isinstance(admitted, Response):
             return admitted
@@ -372,7 +394,7 @@ class Gateway:
             headers={"Retry-After": str(max(1, math.ceil(refusal.retry_after_seconds)))},
         )
 
-    async def card(self, request: Request) -> Response:
+    async def _card(self, request: Request) -> Response:
         admitted = await self._admit(request, "agent.discover")
         if isinstance(admitted, Response):
             return admitted

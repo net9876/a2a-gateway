@@ -1,0 +1,13 @@
+# Lab fixture agent (container app a2agw-echo, internal ingress in the shared environment).
+# The pin is the card the fixture serves for --url http://a2agw-echo/ (a2agw pin, or the
+# offline check in tests/test_lab_registry.py).
+alias: echo
+name: Echo agent (A2A 1.0 + 0.3)
+owner: platform
+state: approved
+endpoint: http://a2agw-echo/
+card_url: http://a2agw-echo/.well-known/agent-card.json
+card_sha256: d38ee008b7f79be89ab645d1d7bcd0ddef567d1eaf9e7dcb15ef1c125440dcbe
+allowed_callers: [lab-orchestrator]
+credential:
+  type: none

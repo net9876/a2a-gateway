@@ -32,6 +32,10 @@ class Settings(BaseSettings):
 
     # Ownership store (TSK-004). Unset: in memory, single replica only.
     database_url: str | None = None
+    database_entra_auth: bool = False
+    """Sign in to Azure PostgreSQL with an Entra token (the URL names the principal)."""
+    azure_client_id: str | None = None
+    """Client ID of the user-assigned managed identity for Entra sign-in (Azure only)."""
     task_retention_days: int = 30
     # Registry in the database (REG-007); used when database_url is set.
     registry_apply_on_start: bool = True

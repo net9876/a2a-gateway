@@ -9,6 +9,7 @@ import anyio
 from a2a.server.routes.jsonrpc_dispatcher import JsonRpcDispatcher
 from starlette.applications import Starlette
 
+from a2agw import telemetry
 from a2agw.admin.api import AdminDeps, admin_routes
 from a2agw.audit.chain import AuditChainWriter, ChainedSink
 from a2agw.audit.events import AuditEvent, AuditSink, log_sink
@@ -85,7 +86,15 @@ def create_app(
     ownership: OwnershipStore | None = None,
 ) -> Starlette:
     settings = settings or Settings()
-    engine = make_engine(settings.database_url) if settings.database_url else None
+    engine = (
+        make_engine(
+            settings.database_url,
+            entra_auth=settings.database_entra_auth,
+            azure_client_id=settings.azure_client_id,
+        )
+        if settings.database_url
+        else None
+    )
     # With a database and no registry handed in, the registry lives in the database
     # (REG-007): applied from registry_dir at start-up, then polled for changes.
     registry_in_db = engine is not None and registry is None
@@ -176,6 +185,7 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
+        telemetry.configure()  # OBS-001: only when OTEL_EXPORTER_OTLP_* is set
         if sync is not None and engine is not None:
             if settings.registry_apply_on_start:
                 async with transaction(sessionmaker(engine)) as session:

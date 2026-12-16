@@ -21,6 +21,10 @@ dependencies = [
     "alembic>=1.16",
     "asyncpg>=0.30",
     "aiosqlite>=0.21",
+    "opentelemetry-api>=1.30",
+    "opentelemetry-sdk>=1.30",
+    "opentelemetry-exporter-otlp-proto-http>=1.30",
+    "azure-identity>=1.25",
 ]
 
 [project.scripts]
@@ -55,6 +59,7 @@ ignore = ["S101", "E501"]
 
 [tool.ruff.lint.per-file-ignores]
 "tests/**" = ["S105", "S106"]
+"tests/conftest.py" = ["S105", "S106", "E402"]
 "examples/**" = ["S104"]
 
 [tool.pyright]

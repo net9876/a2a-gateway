@@ -2,8 +2,12 @@
 
 from __future__ import annotations
 
-import json
 import os
+
+# Before any a2a-sdk import, as the gateway's entry points do (src/a2agw/__init__.py).
+os.environ.setdefault("OTEL_INSTRUMENTATION_A2A_SDK_ENABLED", "false")
+
+import json
 import sys
 import time
 import uuid
