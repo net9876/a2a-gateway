@@ -1,0 +1,4 @@
+# Copy to terraform.tfvars (git-ignored). Images are passed by scripts/lab-deploy.ps1.
+mcp_lab_suffix    = "<suffix of cae-mcpgw-*, acrmcpgw*, psql-mcpgw-*>"
+allowed_ip_ranges = []
+# otlp_endpoint   = "https://otlp-gateway-<region>.grafana.net/otlp"  # after the otlp-headers secret

@@ -59,6 +59,14 @@ Small stacked PRs, in this order (plan of 2026-12-15):
 
 Terraform for Container Apps in the MiniBank lab, signed images by digest (NFR-SEC-001), Entra app registrations, Key Vault for downstream credentials; onboard a first real agent ([Q-02]).
 
+Owner decisions 2026-12-15: share MCP Gateway's lab platform; echo fixtures first, a real agent later (ADR 0006).
+
+| PR | Scope | Requirements |
+| --- | --- | --- |
+| M4a | Entra sign-in to PostgreSQL, gateway and fixture images, lab registry, live tests | IDN-001, TSK-004 |
+| M4b | Terraform (shared platform read only), lab scripts, images by digest | NFR-SEC-001 |
+| M4c | GitHub deploy workflow with keyless signing, after the first apply | NFR-SEC-001 |
+
 ### M5: Interoperability and hardening
 
 Interop matrix against other A2A implementations (a2a-go / a2a-js samples), HTTP+JSON binding (PROTO-006), card signature verification (REG-008), DLP (SEC-005), load test (NFR-PERF-001).

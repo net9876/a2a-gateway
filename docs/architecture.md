@@ -65,6 +65,6 @@ The dispatcher returns the result in the inbound version's wire shape; the clien
 - **D9. Traffic control in the shared database** (ADR 0004). Per-caller and per-agent rates and concurrency, a call budget and fan-out limit per delegation root; all-or-nothing admission in PostgreSQL shared by replicas; 429 with `Retry-After`, 503 if the store is down.
 - **D10. Own spans, W3C trace context only** (ADR 0005). A SERVER span per request and a CLIENT span per downstream call over OTLP; `traceparent` goes to the agent, `baggage` never does; the audit records `trace_id`. The SDK's legacy tracing is off.
 
-## 5. Deployment (later, needs owner approval)
+## 5. Deployment (M4, ADR 0006)
 
-Azure Container Apps in the MiniBank lab environment next to MCP Gateway, PostgreSQL shared server with its own database, Key Vault for downstream credentials, OTel to Grafana Cloud. Terraform in `infra/`, same patterns and boundaries as MCP Gateway.
+Azure Container Apps in MCP Gateway's lab environment (MiniBank resource group), read through Terraform data sources: the gateway (external ingress) and two echo fixture agents (internal). Its own database on the shared Entra-only PostgreSQL server, its own identity and Key Vault (chain key, later downstream credentials), images by digest from the shared registry, OTel to Grafana Cloud when configured. Terraform in `infra/terraform/envs/minibank-lab`, its own state; `scripts/lab-deploy.ps1` deploys.
