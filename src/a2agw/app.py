@@ -36,7 +36,7 @@ from a2agw.policy.allowlist import AllowListPolicy
 from a2agw.policy.opa import OpaPolicy
 from a2agw.policy.pdp import AccessPolicy
 from a2agw.registry.manifests import Registry, load_registry
-from a2agw.store.db import make_engine, sessionmaker, transaction
+from a2agw.store.db import make_engine, sessionmaker, transaction, upgrade
 from a2agw.store.registry import Snapshot, apply_all
 from a2agw.store.sync import RegistrySync
 from a2agw.tasks.ownership import InMemoryOwnershipStore, OwnershipStore
@@ -186,6 +186,8 @@ def create_app(
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
         telemetry.configure()  # OBS-001: only when OTEL_EXPORTER_OTLP_* is set
+        if engine is not None and settings.database_migrate_on_start:
+            await upgrade(engine)
         if sync is not None and engine is not None:
             if settings.registry_apply_on_start:
                 async with transaction(sessionmaker(engine)) as session:
