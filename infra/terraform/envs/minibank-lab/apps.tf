@@ -7,12 +7,13 @@ locals {
     A2AGW_CALLER_LAB_ADMIN_CLIENT_ID        = azuread_application.caller["a2agw-admin-lab"].client_id
   }
   gateway_env = merge(local.callers_env, {
-    A2AGW_PUBLIC_URL          = local.public_url
-    A2AGW_TENANT_ID           = local.tenant_id
-    A2AGW_AUDIENCES           = jsonencode([azuread_application.gateway.client_id, "api://${azuread_application.gateway.client_id}"])
-    A2AGW_DATABASE_URL        = "postgresql+asyncpg://${azurerm_user_assigned_identity.gateway.name}@${data.azurerm_postgresql_flexible_server.shared.fqdn}:5432/${azurerm_postgresql_flexible_server_database.a2agw.name}"
-    A2AGW_DATABASE_ENTRA_AUTH = "true"
-    A2AGW_AZURE_CLIENT_ID     = azurerm_user_assigned_identity.gateway.client_id
+    A2AGW_PUBLIC_URL                = local.public_url
+    A2AGW_TENANT_ID                 = local.tenant_id
+    A2AGW_AUDIENCES                 = jsonencode([azuread_application.gateway.client_id, "api://${azuread_application.gateway.client_id}"])
+    A2AGW_DATABASE_URL              = "postgresql+asyncpg://${azurerm_user_assigned_identity.gateway.name}@${data.azurerm_postgresql_flexible_server.shared.fqdn}:5432/${azurerm_postgresql_flexible_server_database.a2agw.name}"
+    A2AGW_DATABASE_ENTRA_AUTH       = "true"
+    A2AGW_DATABASE_MIGRATE_ON_START = "true"
+    A2AGW_AZURE_CLIENT_ID           = azurerm_user_assigned_identity.gateway.client_id
     # Two replicas at most share every limit through the database (ADR 0004).
     OTEL_SERVICE_NAME = "a2agw"
   }, local.otlp_on ? { OTEL_EXPORTER_OTLP_ENDPOINT = var.otlp_endpoint } : {})

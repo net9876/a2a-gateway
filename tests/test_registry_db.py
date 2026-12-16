@@ -396,3 +396,16 @@ def test_cli_apply_suspend_reinstate(
         "agent.reinstate",
         "agent.suspend",
     ]
+
+
+async def test_migrate_on_start_builds_an_empty_database(
+    harness: Callable[..., Any], tmp_path: Path
+) -> None:
+    """The Azure lab starts from an empty database (A2AGW_DATABASE_MIGRATE_ON_START)."""
+    h = await harness(
+        database_url=f"sqlite+aiosqlite:///{tmp_path / 'fresh.db'}",
+        registry_dir=tmp_path / "registry",
+        settings_extra={"database_migrate_on_start": True},
+    )
+    async with running(h):
+        assert await _send(h) == 200

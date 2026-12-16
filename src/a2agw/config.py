@@ -38,6 +38,8 @@ class Settings(BaseSettings):
     """Client ID of the user-assigned managed identity for Entra sign-in (Azure only)."""
     task_retention_days: int = 30
     # Registry in the database (REG-007); used when database_url is set.
+    database_migrate_on_start: bool = False
+    """Run the Alembic migrations at start-up (the Azure lab; elsewhere ``a2agw db upgrade``)."""
     registry_apply_on_start: bool = True
     """Apply ``registry_dir`` to the database at start-up (a merged PR is the approval)."""
     registry_refresh_seconds: float = Field(default=10.0, gt=0)
