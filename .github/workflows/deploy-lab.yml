@@ -1,0 +1,112 @@
+# Roll out A2A Gateway to the Azure lab (M4c, NFR-SEC-001). Manual, main only, and gated by
+# the GitHub environment "lab" (required reviewer). Signs in with OIDC as a2agw-deploy-github
+# (infra/terraform/envs/minibank-lab/github.tf), which may only push images to the shared
+# registry and update A2A Gateway's three container apps. Infrastructure changes are not
+# made here: they go through `terraform apply` (scripts/lab-deploy.ps1) run by a person.
+#
+# Images are built and scanned on the runner, pushed, signed with cosign keyless (the
+# signature is bound to this workflow's GitHub identity and recorded in the public Sigstore
+# transparency log), verified, and only then rolled out, by digest.
+#
+# Environment "lab" secrets (IDs, kept out of public logs): AZURE_CLIENT_ID (terraform output
+# deploy_client_id), AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID. Variables: LAB_RESOURCE_GROUP,
+# LAB_ACR (terraform output acr_name).
+name: deploy-lab
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: deploy-lab
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    environment: lab
+    env:
+      TAG: ${{ github.sha }}
+      RG: ${{ vars.LAB_RESOURCE_GROUP }}
+      ACR: ${{ vars.LAB_ACR }}
+      IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/deploy-lab.yml@refs/heads/main
+      ISSUER: https://token.actions.githubusercontent.com
+    steps:
+      - uses: actions/checkout@v7
+      - uses: azure/login@v3.1.0
+        with:
+          client-id: ${{ secrets.AZURE_CLIENT_ID }}
+          tenant-id: ${{ secrets.AZURE_TENANT_ID }}
+          subscription-id: ${{ secrets.AZURE_SUBSCRIPTION_ID }}
+      - uses: sigstore/cosign-installer@v4.1.4
+        with:
+          cosign-release: v3.1.6
+      - uses: docker/setup-buildx-action@v4
+      - name: registry login
+        run: |
+          az acr login -n "$ACR" -o none
+          echo "SERVER=$(az acr show -n "$ACR" --query loginServer -o tsv)" >> "$GITHUB_ENV"
+      - name: build, smoke, scan
+        run: |
+          for img in a2agw:docker/Dockerfile a2agw-echo:docker/echo-agent.Dockerfile; do
+            repo="${img%%:*}"
+            docker buildx build --load -t "$SERVER/$repo:$TAG" -f "${img#*:}" .
+            ./scripts/image-smoke.sh "$SERVER/$repo:$TAG" "$repo"
+          done
+      - name: trivy a2agw (HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.SERVER }}/a2agw:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: trivy a2agw-echo (HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.SERVER }}/a2agw-echo:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
+      - name: push and sign (cosign keyless)
+        run: |
+          for repo in a2agw a2agw-echo; do
+            docker push -q "$SERVER/$repo:$TAG"
+            ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$SERVER/$repo:$TAG")"
+            case "$ref" in "$SERVER/$repo@sha256:"*) ;; *) echo "unexpected digest ref $ref"; exit 1;; esac
+            cosign sign --yes "$ref"
+            echo "${repo//-/_}=$ref" >> "$GITHUB_ENV"
+          done
+      - name: verify signatures
+        run: |
+          for ref in "$a2agw" "$a2agw_echo"; do
+            cosign verify "$ref" --certificate-identity "$IDENTITY" \
+              --certificate-oidc-issuer "$ISSUER" -o text > /dev/null
+            echo "verified $ref"
+          done
+      - name: roll out (by digest)
+        run: |
+          az containerapp update -g "$RG" -n a2agw-gateway --container-name gateway --image "$a2agw" -o none
+          for app in a2agw-echo a2agw-echo-legacy; do
+            az containerapp update -g "$RG" -n "$app" --container-name agent --image "$a2agw_echo" -o none
+          done
+      - name: smoke test
+        run: |
+          for app in a2agw-gateway a2agw-echo a2agw-echo-legacy; do
+            running="$(az containerapp show -g "$RG" -n "$app" --query 'properties.template.containers[0].image' -o tsv)"
+            case "$app" in a2agw-gateway) want="$a2agw";; *) want="$a2agw_echo";; esac
+            test "$running" = "$want" || { echo "$app runs $running, want $want"; exit 1; }
+          done
+          fqdn="$(az containerapp show -g "$RG" -n a2agw-gateway --query properties.configuration.ingress.fqdn -o tsv)"
+          for _ in $(seq 1 30); do
+            curl -fsS "https://$fqdn/readyz" | grep -q '"ready"' && break
+            sleep 10
+          done
+          curl -fsS "https://$fqdn/readyz" | grep -q '"ready"'
+          # No token: the gateway must refuse, never serve.
+          code="$(curl -s -o /dev/null -w '%{http_code}' "https://$fqdn/agents")"
+          test "$code" = "401"
+          echo "gateway is ready on the signed images and refuses anonymous calls"

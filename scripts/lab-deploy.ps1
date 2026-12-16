@@ -3,7 +3,8 @@
   Deploy (or redeploy) A2A Gateway to the shared MiniBank lab (M4, ADR 0006).
   1. creates A2A Gateway's Key Vault (shows the plan and asks, unless -AutoApprove)
   2. stores a delegation chain key in it if there is none (generated here, never in state)
-  3. builds both images in the shared registry and reads their digests
+  3. first deploy only: builds both images in the shared registry and reads their digests
+     (afterwards the deploy-lab workflow rolls out signed images; -BuildImages forces a build)
   4. applies the rest with the images pinned by digest (NFR-SEC-001), and waits for ready
   Changes nothing of MCP Gateway or MiniBank except: a database and an Entra admin on the
   shared PostgreSQL server, and image repositories a2agw / a2agw-echo in the shared registry.
@@ -12,7 +13,9 @@
 #>
 param(
   [string] $ImageTag = (git rev-parse --short=12 HEAD),
-  [switch] $AutoApprove
+  [string] $ResourceGroup = 'rg-minibank-lab',
+  [switch] $AutoApprove,
+  [switch] $BuildImages
 )
 . "$PSScriptRoot/lab-common.ps1"
 [string[]] $approve = @(); if ($AutoApprove) { $approve = @('-auto-approve') }
@@ -36,12 +39,22 @@ if ($has -eq '0') {
   Write-Host 'chain-keys stored (new key)'
 } else { Write-Host 'chain-keys present (kept)' }
 
-Write-Host "== 3/4 images ($ImageTag)"
+Write-Host '== 3/4 images'
 $acr = terraform "-chdir=$TfDir" output -raw acr_name
-az acr build -r $acr -t "a2agw:$ImageTag" -f docker/Dockerfile $Root --no-logs -o none
-az acr build -r $acr -t "a2agw-echo:$ImageTag" -f docker/echo-agent.Dockerfile $Root --no-logs -o none
-$gw = az acr repository show -n $acr --image "a2agw:$ImageTag" --query digest -o tsv
-$echo = az acr repository show -n $acr --image "a2agw-echo:$ImageTag" --query digest -o tsv
+$running = $null  # az fails (stops the script) when the app does not exist yet
+try { $running = az containerapp show -g $ResourceGroup -n a2agw-gateway --query 'properties.template.containers[0].image' -o tsv 2>$null } catch { }
+if ($running -and -not $BuildImages) {
+  # After creation the deploy-lab workflow rolls out signed images (M4c) and Terraform
+  # ignores the image; pass the running digests so the variables stay true.
+  $echoRunning = az containerapp show -g $ResourceGroup -n a2agw-echo --query 'properties.template.containers[0].image' -o tsv
+  $gw = ($running -split '@')[1]; $echo = ($echoRunning -split '@')[1]
+  Write-Host 'apps exist: keeping the running images (new images: the deploy-lab workflow)'
+} else {
+  az acr build -r $acr -t "a2agw:$ImageTag" -f docker/Dockerfile $Root --no-logs -o none
+  az acr build -r $acr -t "a2agw-echo:$ImageTag" -f docker/echo-agent.Dockerfile $Root --no-logs -o none
+  $gw = az acr repository show -n $acr --image "a2agw:$ImageTag" --query digest -o tsv
+  $echo = az acr repository show -n $acr --image "a2agw-echo:$ImageTag" --query digest -o tsv
+}
 Write-Host "a2agw@$gw`na2agw-echo@$echo"
 
 Write-Host '== 4/4 infrastructure and apps'

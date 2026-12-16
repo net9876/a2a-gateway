@@ -65,7 +65,7 @@ Owner decisions 2026-12-15: share MCP Gateway's lab platform; echo fixtures firs
 | --- | --- | --- |
 | M4a | Entra sign-in to PostgreSQL, gateway and fixture images, lab registry, live tests | IDN-001, TSK-004 |
 | M4b | Terraform (shared platform read only), lab scripts, images by digest | NFR-SEC-001 |
-| M4c | GitHub deploy workflow with keyless signing, after the first apply | NFR-SEC-001 |
+| M4c | `deploy-lab` workflow (OIDC identity, AcrPush), cosign keyless signing verified before rollout; image scan on every PR | NFR-SEC-001 |
 
 ### M5: Interoperability and hardening
 

@@ -114,6 +114,11 @@ resource "azurerm_container_app" "gateway" {
     }
   }
 
+  lifecycle {
+    # After creation, images are rolled out (signed, by digest) by the deploy-lab workflow.
+    ignore_changes = [template[0].container[0].image]
+  }
+
   depends_on = [
     azurerm_role_assignment.acr_pull,
     azurerm_role_assignment.kv_gateway,
@@ -160,6 +165,10 @@ resource "azurerm_container_app" "echo" {
       memory  = "0.5Gi"
       command = concat(["python", "/app/echo_agent.py", "--host", "0.0.0.0", "--port", "8080", "--url", "http://${each.key}/"], each.value)
     }
+  }
+
+  lifecycle {
+    ignore_changes = [template[0].container[0].image] # deploy-lab workflow
   }
 
   depends_on = [azurerm_role_assignment.acr_pull]
