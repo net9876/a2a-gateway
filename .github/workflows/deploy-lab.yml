@@ -49,7 +49,10 @@ jobs:
       - name: registry login
         run: |
           az acr login -n "$ACR" -o none
-          echo "SERVER=$(az acr show -n "$ACR" --query loginServer -o tsv)" >> "$GITHUB_ENV"
+          # AcrPush has no read on the registry resource (az acr show fails): build the name.
+          server="$ACR$(az cloud show --query suffixes.acrLoginServerEndpoint -o tsv)"
+          case "$server" in "$ACR".*) ;; *) echo "unexpected login server '$server'"; exit 1;; esac
+          echo "SERVER=$server" >> "$GITHUB_ENV"
       - name: build, smoke, scan
         run: |
           for img in a2agw:docker/Dockerfile a2agw-echo:docker/echo-agent.Dockerfile; do
