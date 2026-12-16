@@ -30,7 +30,7 @@ fixture agents** first. A real agent is a separate follow-up.
 - **Database sign-in** with an Entra token from the managed identity
   (`A2AGW_DATABASE_ENTRA_AUTH`); the server has no passwords.
 - **Images by digest (NFR-SEC-001).** The first `scripts/lab-deploy.ps1` run builds in the
-  registry and passes `a2agw@sha256:…`; Terraform refuses tags.
+  registry and passes `a2agw@sha256:â€¦`; Terraform refuses tags.
 - **Signed rollouts (M4c).** After creation, images come from the `deploy-lab` GitHub
   workflow: run by hand on main, gated by the GitHub environment `lab` (required reviewer).
   It builds on the runner, smoke-tests and scans (Trivy, HIGH/CRITICAL fails), pushes, signs
