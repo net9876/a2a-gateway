@@ -10,3 +10,8 @@ keywords = ["-"]
   [rules.allowlist]
   regexes = ['''00000000-0000-0000-0000-0000000000[0-9a-f]{2}''']
   paths = ['''uv\.lock''']
+
+# Fixed, public test values (not secrets). Matched exactly, so the full-history scan passes.
+[[allowlists]]
+description = "test delegation chain key in tests/conftest.py"
+regexes = ['''test-delegation-chain-key-0123456789''']
