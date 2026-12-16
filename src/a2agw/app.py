@@ -104,7 +104,12 @@ def create_app(
     )
     if ownership is None:
         ownership = SqlOwnershipStore(engine) if engine is not None else InMemoryOwnershipStore()
-    handler = RoutingRequestHandler(ownership=ownership, audit=audit)
+    handler = RoutingRequestHandler(
+        ownership=ownership,
+        audit=audit,
+        request_timeout=settings.request_timeout_seconds,
+        stream_idle_timeout=settings.stream_idle_seconds,
+    )
     gateway = Gateway(
         catalog=catalog,
         verifier=build_verifier(settings, lambda: catalog.registry, jwks),
@@ -115,6 +120,7 @@ def create_app(
             enable_v0_3_compat=True,  # PROTO-001
         ),
         audit=audit,
+        max_request_bytes=settings.max_request_bytes,
     )
 
     sync: RegistrySync | None = None

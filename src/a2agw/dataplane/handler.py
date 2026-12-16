@@ -4,7 +4,8 @@ The SDK dispatcher has already parsed the request (1.0 or 0.3) into 1.0 types an
 serialize the answer back into the caller's version (ADR 0001). This handler enforces task
 and context ownership (TSK-002/003), calls the downstream agent with the gateway's own client
 (IDN-003), records ownership of what comes back (TSK-001) and writes one audit event per call
-(AUD-001).
+(AUD-001). Non-streaming downstream calls have a deadline; streams have an idle timeout
+between events (PROTO-005).
 """
 
 from __future__ import annotations
@@ -13,11 +14,12 @@ import base64
 import binascii
 import logging
 import time
-from collections.abc import AsyncGenerator, AsyncIterator
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
 from dataclasses import dataclass
 
 import anyio
-from a2a.client.errors import A2AClientError
+from a2a.client import ClientCallContext
+from a2a.client.errors import A2AClientError, A2AClientTimeoutError
 from a2a.server.context import ServerCallContext
 from a2a.server.events.event_queue import Event
 from a2a.server.request_handlers import RequestHandler
@@ -63,6 +65,8 @@ log = logging.getLogger(__name__)
 STATE_PRINCIPAL = "a2agw.principal"
 STATE_AGENT = "a2agw.agent"
 STATE_REQUEST_ID = "a2agw.request_id"
+STATE_OUTBOUND = "a2agw.outbound_headers"
+"""Extra headers for the downstream call, set by the route (never caller headers)."""
 LIST_FANOUT = 8
 """Concurrent GetTask calls to one agent while answering ListTasks."""
 
@@ -112,9 +116,18 @@ def _downstream_failure() -> InternalError:
 
 
 class RoutingRequestHandler(RequestHandler):
-    def __init__(self, *, ownership: OwnershipStore, audit: AuditSink) -> None:
+    def __init__(
+        self,
+        *,
+        ownership: OwnershipStore,
+        audit: AuditSink,
+        request_timeout: float = 60.0,
+        stream_idle_timeout: float = 300.0,
+    ) -> None:
         self._ownership = ownership
         self._audit = audit
+        self._request_timeout = request_timeout
+        self._stream_idle_timeout = stream_idle_timeout
 
     # ---- helpers -------------------------------------------------------------------------
 
@@ -124,6 +137,21 @@ class RoutingRequestHandler(RequestHandler):
         if not isinstance(agent, ResolvedAgent):  # the route guarantees it; fail closed
             raise InternalError(message="No agent resolved for this call")
         return agent
+
+    def _client_context(self, context: ServerCallContext, *, stream: bool) -> ClientCallContext:
+        """Per-call options for the downstream client. A stream's timeout applies to each
+        read, so it is the idle limit between events (PROTO-005)."""
+        headers = context.state.get(STATE_OUTBOUND)
+        return ClientCallContext(
+            service_parameters=dict(headers) if isinstance(headers, dict) and headers else None,
+            timeout=self._stream_idle_timeout if stream else None,
+        )
+
+    async def _bounded[T](self, call: Awaitable[T]) -> T:
+        """One non-streaming downstream call, within the request deadline (PROTO-005)."""
+        with anyio.fail_after(self._request_timeout):
+            return await call
+        raise AssertionError("unreachable: fail_after raises TimeoutError")
 
     @staticmethod
     def _owner(context: ServerCallContext) -> tuple[Principal, Owner]:
@@ -172,6 +200,9 @@ class RoutingRequestHandler(RequestHandler):
         if isinstance(exc, TaskNotFoundError):
             call.finish(self._audit, "task_not_found", "deny")
             return exc
+        if isinstance(exc, TimeoutError | A2AClientTimeoutError):
+            call.finish(self._audit, "downstream_timeout", "error")
+            return _downstream_failure()
         if isinstance(exc, A2AClientError) or not isinstance(exc, A2AError):
             if not isinstance(exc, A2AClientError):
                 log.exception("downstream call failed")
@@ -190,14 +221,17 @@ class RoutingRequestHandler(RequestHandler):
             _, owner = self._owner(context)
             await self._check_message(params, owner, call)
             result: Task | Message | None = None
-            async for event in self._agent(context).client.send_message(params):
-                if event.HasField("task"):
-                    result = event.task
-                    await self._record(owner, result.id, result.context_id)
-                elif event.HasField("message"):
-                    result = event.message
-                    await self._record(owner, result.task_id, result.context_id)
-                break
+            client = self._agent(context).client
+            options = self._client_context(context, stream=False)
+            with anyio.fail_after(self._request_timeout):
+                async for event in client.send_message(params, context=options):
+                    if event.HasField("task"):
+                        result = event.task
+                        await self._record(owner, result.id, result.context_id)
+                    elif event.HasField("message"):
+                        result = event.message
+                        await self._record(owner, result.task_id, result.context_id)
+                    break
             if result is None:
                 raise _invalid_response()
         except Exception as exc:
@@ -219,9 +253,10 @@ class RoutingRequestHandler(RequestHandler):
             await self._check_message(params, owner, call)
         except Exception as exc:
             raise self._fail(call, exc) from None
-        async for event in self._relay(
-            self._agent(context).stream_client.send_message(params), owner, call
-        ):
+        upstream = self._agent(context).stream_client.send_message(
+            params, context=self._client_context(context, stream=True)
+        )
+        async for event in self._relay(upstream, owner, call):
             yield event
 
     async def on_subscribe_to_task(
@@ -235,17 +270,26 @@ class RoutingRequestHandler(RequestHandler):
                 raise _not_found()
         except Exception as exc:
             raise self._fail(call, exc) from None
-        async for event in self._relay(
-            self._agent(context).stream_client.subscribe(params), owner, call
-        ):
+        upstream = self._agent(context).stream_client.subscribe(
+            params, context=self._client_context(context, stream=True)
+        )
+        async for event in self._relay(upstream, owner, call):
             yield event
 
     async def _relay(
         self, upstream: AsyncIterator[StreamResponse], owner: Owner, call: _Call
     ) -> AsyncGenerator[Event]:
         outcome = "ok"
+        items = aiter(upstream)
         try:
-            async for item in upstream:
+            while True:
+                # Idle limit between two downstream events (PROTO-005), whatever the
+                # transport does with its own read timeout.
+                with anyio.fail_after(self._stream_idle_timeout):
+                    try:
+                        item = await anext(items)
+                    except StopAsyncIteration:
+                        break
                 event: Event
                 if item.HasField("task"):
                     event = item.task
@@ -275,6 +319,13 @@ class RoutingRequestHandler(RequestHandler):
         finally:
             if outcome:
                 call.finish(self._audit, outcome)
+            close = getattr(items, "aclose", None)
+            if close is not None:
+                with anyio.CancelScope(shield=True):
+                    try:
+                        await close()
+                    except Exception:  # the stream is already broken; nothing to report
+                        log.debug("closing the downstream stream failed", exc_info=True)
 
     # ---- tasks ---------------------------------------------------------------------------
 
@@ -285,7 +336,11 @@ class RoutingRequestHandler(RequestHandler):
             _, owner = self._owner(context)
             if not await owns_task(self._ownership, params.id, owner):
                 raise _not_found()
-            task = await self._agent(context).client.get_task(params)
+            task = await self._bounded(
+                self._agent(context).client.get_task(
+                    params, context=self._client_context(context, stream=False)
+                )
+            )
         except Exception as exc:
             raise self._fail(call, exc) from None
         call.event.context_id = task.context_id or None
@@ -301,7 +356,11 @@ class RoutingRequestHandler(RequestHandler):
             _, owner = self._owner(context)
             if not await owns_task(self._ownership, params.id, owner):
                 raise _not_found()
-            task = await self._agent(context).client.cancel_task(params)
+            task = await self._bounded(
+                self._agent(context).client.cancel_task(
+                    params, context=self._client_context(context, stream=False)
+                )
+            )
         except Exception as exc:
             raise self._fail(call, exc) from None
         call.event.context_id = task.context_id or None
@@ -329,7 +388,12 @@ class RoutingRequestHandler(RequestHandler):
             page = await self._ownership.list_tasks(
                 owner, context_id=params.context_id, offset=offset, limit=limit
             )
-            tasks = await self._fetch_tasks(self._agent(context), page.task_ids, params)
+            tasks = await self._fetch_tasks(
+                self._agent(context),
+                page.task_ids,
+                params,
+                self._client_context(context, stream=False),
+            )
         except Exception as exc:
             raise self._fail(call, exc) from None
         resp = ListTasksResponse(tasks=tasks, page_size=limit, total_size=page.total)
@@ -339,7 +403,11 @@ class RoutingRequestHandler(RequestHandler):
         return resp
 
     async def _fetch_tasks(
-        self, agent: ResolvedAgent, task_ids: list[str], params: ListTasksRequest
+        self,
+        agent: ResolvedAgent,
+        task_ids: list[str],
+        params: ListTasksRequest,
+        options: ClientCallContext,
     ) -> list[Task]:
         found: dict[str, Task] = {}
         limiter = anyio.CapacityLimiter(LIST_FANOUT)
@@ -350,7 +418,9 @@ class RoutingRequestHandler(RequestHandler):
                 req.history_length = params.history_length
             async with limiter:
                 try:
-                    found[task_id] = await agent.client.get_task(req)
+                    found[task_id] = await self._bounded(
+                        agent.client.get_task(req, context=options)
+                    )
                 except TaskNotFoundError:
                     pass  # the agent forgot it (its own retention); skip
 

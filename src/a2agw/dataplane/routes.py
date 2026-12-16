@@ -1,7 +1,8 @@
 """HTTP endpoints: per-agent card and JSON-RPC (D1), agent listing, health.
 
 Order on every agent endpoint: authenticate (401) → policy (unknown and denied are both 404,
-AUZ-001) → resolve the pinned card (503 if unavailable) → a2a-sdk dispatcher.
+AUZ-001) → resolve the pinned card (503 if unavailable) → request size (413, PROTO-005) →
+a2a-sdk dispatcher.
 """
 
 from __future__ import annotations
@@ -62,6 +63,29 @@ def _not_found() -> Response:
     return JSONResponse({"error": "not_found"}, status_code=404)
 
 
+class _TooLarge(Exception):
+    pass
+
+
+async def _read_body(request: Request, limit: int) -> None:
+    """Read the body once, refusing it past ``limit`` bytes without buffering the rest
+    (PROTO-005). The SDK dispatcher then reads the cached body."""
+    declared = request.headers.get("content-length")
+    if declared is not None:
+        try:
+            too_large = int(declared) > limit
+        except ValueError:
+            too_large = True
+        if too_large:
+            raise _TooLarge
+    body = bytearray()
+    async for chunk in request.stream():
+        body += chunk
+        if len(body) > limit:
+            raise _TooLarge
+    request._body = bytes(body)  # pyright: ignore[reportAttributeAccessIssue]
+
+
 @dataclass(slots=True)
 class Gateway:
     catalog: Catalog
@@ -69,6 +93,7 @@ class Gateway:
     policy: AccessPolicy
     dispatcher: JsonRpcDispatcher
     audit: AuditSink
+    max_request_bytes: int = 1024 * 1024
     _policy_loaded: bool = False
 
     async def authenticate(self, request: Request, request_id: str) -> Principal | Response:
@@ -169,7 +194,21 @@ class Gateway:
         admitted = await self._admit(request, "agent.call")
         if isinstance(admitted, Response):
             return admitted
-        request.state.principal, request.state.agent = admitted
+        principal, agent = admitted
+        try:
+            await _read_body(request, self.max_request_bytes)
+        except _TooLarge:
+            self.audit(
+                AuditEvent(
+                    event="request.rejected",
+                    decision="deny",
+                    reason="request_too_large",
+                    alias=agent.manifest.alias,
+                    request_id=request.state.request_id,
+                ).with_principal(principal)
+            )
+            return JSONResponse({"error": "request_too_large"}, status_code=413)
+        request.state.principal, request.state.agent = principal, agent
         return await self.dispatcher.handle_requests(request)
 
     async def card(self, request: Request) -> Response:
