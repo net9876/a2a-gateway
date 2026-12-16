@@ -63,6 +63,7 @@ CALLER_SCHEMA: dict[str, Any] = {
         "name": {"type": "string", "pattern": _NAME},
         "description": {"type": "string"},
         "client_id_env": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
+        "agent": {"type": "string", "pattern": _NAME},
     },
 }
 
@@ -109,6 +110,9 @@ class AgentManifest:
 class CallerManifest:
     name: str
     client_id_env: str
+    agent: str | None = None
+    """Alias of the registered agent this caller runs, when it is one: it may then pass on
+    the delegation chain the gateway sent that agent (DLG-001)."""
 
     def client_id(self) -> str | None:
         return os.environ.get(self.client_id_env) or None
@@ -188,7 +192,9 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
 
 def parse_caller(source: str, data: dict[str, Any]) -> CallerManifest:
     _validate(source, data, CALLER_SCHEMA)
-    return CallerManifest(name=data["name"], client_id_env=data["client_id_env"])
+    return CallerManifest(
+        name=data["name"], client_id_env=data["client_id_env"], agent=data.get("agent")
+    )
 
 
 @dataclass(frozen=True, slots=True)
@@ -228,6 +234,9 @@ def build_registry(docs: Documents) -> Registry:
         if unknown:
             raise ManifestError(f"agents/{alias}: unknown callers {sorted(unknown)}")
         agents[alias] = agent
+    for name, caller in callers.items():
+        if caller.agent is not None and caller.agent not in agents:
+            raise ManifestError(f"callers/{name}: unknown agent '{caller.agent}'")
     return Registry(agents=agents, callers=callers)
 
 
