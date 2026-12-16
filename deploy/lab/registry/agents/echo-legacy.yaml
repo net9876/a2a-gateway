@@ -1,0 +1,11 @@
+# Lab fixture agent that speaks only A2A 0.3 (container app a2agw-echo-legacy).
+alias: echo-legacy
+name: Echo agent (A2A 0.3 only)
+owner: platform
+state: approved
+endpoint: http://a2agw-echo-legacy/
+card_url: http://a2agw-echo-legacy/.well-known/agent-card.json
+card_sha256: 87833f522472939445695a45836cddc8bac951b6d2dafc598205341b3549eadb
+allowed_callers: [lab-orchestrator]
+credential:
+  type: none

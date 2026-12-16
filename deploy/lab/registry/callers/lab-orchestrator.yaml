@@ -1,0 +1,5 @@
+# Lab caller (Entra app a2agw-orchestrator-lab). Client ID set by Terraform in the
+# container app's environment.
+name: lab-orchestrator
+description: Lab client for the live tests and examples.
+client_id_env: A2AGW_CALLER_LAB_ORCHESTRATOR_CLIENT_ID

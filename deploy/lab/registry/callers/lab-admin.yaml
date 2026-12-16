@@ -1,0 +1,4 @@
+# Lab operator client (Entra app a2agw-admin-lab, app role A2a.Admin): /admin/v1 only.
+name: lab-admin
+description: Lab operator client for the admin API.
+client_id_env: A2AGW_CALLER_LAB_ADMIN_CLIENT_ID
