@@ -2,3 +2,6 @@
 mcp_lab_suffix    = "<suffix of cae-mcpgw-*, acrmcpgw*, psql-mcpgw-*>"
 allowed_ip_ranges = []
 # otlp_endpoint   = "https://otlp-gateway-<region>.grafana.net/otlp"  # after the otlp-headers secret
+
+# gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix
+github_subject_prefix = "repo:<owner>@<owner-id>/<name>@<repo-id>"

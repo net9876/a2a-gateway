@@ -37,7 +37,9 @@ fixture agents** first. A real agent is a separate follow-up.
   with cosign keyless (identity: this workflow on main, recorded in the public Sigstore log),
   verifies the signatures and only then updates the three apps by digest. Terraform ignores
   the image after creation, and `lab-deploy.ps1` passes the running digests so it does not
-  roll back. The workflow signs in with OIDC as `a2agw-deploy-github` (no secret), which
+  roll back. The workflow signs in with OIDC as `a2agw-deploy-github` (no secret; the
+  trusted subject uses GitHub's immutable owner and repository IDs, so a renamed or
+  re-created repository cannot take it over), which
   holds AcrPush on the shared registry, Contributor on the three apps only, Managed Identity
   Operator on the gateway's identity (an app update sends it again) and Reader on the
   environment; nothing on the resource group, MCP Gateway's apps or MiniBank's resources.

@@ -10,6 +10,21 @@ variable "github_repository" {
   default     = "net9876/a2a-gateway"
 }
 
+variable "github_subject_prefix" {
+  description = <<-EOT
+    Start of the OIDC subject GitHub issues for the repository. GitHub uses immutable IDs
+    (repo:<owner>@<owner-id>/<name>@<repo-id>), which a renamed or re-created repository
+    cannot take over. Read it with:
+    gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix
+    Set in the git-ignored terraform.tfvars.
+  EOT
+  type        = string
+  validation {
+    condition     = can(regex("^repo:[^@/]+@[0-9]+/[^@/]+@[0-9]+$", var.github_subject_prefix))
+    error_message = "github_subject_prefix must look like repo:<owner>@<id>/<name>@<id>."
+  }
+}
+
 resource "azuread_application" "deploy" {
   display_name     = "a2agw-deploy-github"
   sign_in_audience = "AzureADMyOrg"
@@ -28,7 +43,7 @@ resource "azuread_application_federated_identity_credential" "github" {
   description    = "${var.github_repository}, environment lab"
   audiences      = ["api://AzureADTokenExchange"]
   issuer         = "https://token.actions.githubusercontent.com"
-  subject        = "repo:${var.github_repository}:environment:lab"
+  subject        = "${var.github_subject_prefix}:environment:lab"
 }
 
 # The registry is MCP Gateway's: AcrPush only (push and pull), not Contributor. The images
