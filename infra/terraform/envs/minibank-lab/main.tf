@@ -48,7 +48,7 @@ variable "mcp_lab_suffix" {
 }
 
 variable "gateway_image" {
-  description = "Gateway image as a2agw@sha256:<digest> in the shared registry; scripts/lab-deploy.ps1 builds it and passes the digest (NFR-SEC-001: deployed by digest)."
+  description = "Gateway image as a2agw@sha256:<digest> in the shared registry, used when the app is created (NFR-SEC-001: by digest). Later rollouts: the deploy-lab workflow."
   type        = string
   validation {
     condition     = can(regex("^a2agw@sha256:[0-9a-f]{64}$", var.gateway_image))
