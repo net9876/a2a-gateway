@@ -23,7 +23,8 @@ $zero = 'sha256:' + ('0' * 64)
 
 Write-Host '== 1/4 Key Vault'
 terraform "-chdir=$TfDir" apply '-input=false' @approve @noImages `
-  '-target=azurerm_key_vault.this' '-target=azurerm_role_assignment.kv_deployer'
+  '-target=azurerm_key_vault.this' '-target=azurerm_role_assignment.kv_deployer' `
+  '-target=data.azurerm_container_registry.shared'  # so the acr_name output is saved
 $vault = terraform "-chdir=$TfDir" output -raw key_vault_name
 
 Write-Host '== 2/4 delegation chain key'
