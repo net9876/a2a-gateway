@@ -39,6 +39,12 @@ dev = [
     "cryptography>=45",
     "types-pyyaml>=6.0",
     "types-jsonschema>=4.25",
+    { include-group = "payment-hold" },
+]
+# The payment-hold agent (agents/payment_hold), not the gateway: only its image installs these.
+payment-hold = [
+    "mcp>=2.3,<3",
+    "openai>=3,<4",
 ]
 
 [build-system]
@@ -63,11 +69,11 @@ ignore = ["S101", "E501"]
 "examples/**" = ["S104"]
 
 [tool.pyright]
-include = ["src", "tests", "examples", "scripts"]
+include = ["src", "tests", "examples", "scripts", "agents"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
 strict = ["src/a2agw/identity", "src/a2agw/policy", "src/a2agw/audit"]
-extraPaths = ["examples"]
+extraPaths = ["examples", "agents"]
 venvPath = "."
 venv = ".venv"
 

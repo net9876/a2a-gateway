@@ -1,0 +1,14 @@
+# First real agent (Q-02, ADR 0007): explains MiniBank payment holds with a model and two
+# read-only tools it reaches through MCP Gateway. Container app a2agw-payment-hold, internal
+# ingress. The pin is the card agents/payment_hold serves for --url http://a2agw-payment-hold/.
+alias: payment-hold
+name: Payment-hold analyst
+owner: platform
+state: approved
+endpoint: http://a2agw-payment-hold/
+card_url: http://a2agw-payment-hold/.well-known/agent-card.json
+card_sha256: b5a39cccd0f2abd7dd5a24fd16075797ef62f48a66c5fb4c019d93e1efd23809
+allowed_callers: [lab-orchestrator]
+credential:
+  type: bearer_env
+  env: PAYMENT_HOLD_TOKEN

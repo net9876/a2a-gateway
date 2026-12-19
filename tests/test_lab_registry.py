@@ -20,7 +20,7 @@ pytestmark = pytest.mark.req("REG-003")
 
 def test_lab_registry_is_valid_and_pinned() -> None:
     registry = load_registry(ROOT / "deploy" / "lab" / "registry")
-    assert set(registry.agents) == {"echo", "echo-legacy"}
+    assert set(registry.agents) == {"echo", "echo-legacy", "payment-hold"}
     for alias, legacy in (("echo", False), ("echo-legacy", True)):
         manifest = registry.agents[alias]
         card = agent_card_to_dict(make_card(manifest.endpoint, legacy=legacy))

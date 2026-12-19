@@ -2,12 +2,14 @@
 .SYNOPSIS
   Deploy (or redeploy) A2A Gateway to the shared MiniBank lab (M4, ADR 0006).
   1. creates A2A Gateway's Key Vault (shows the plan and asks, unless -AutoApprove)
-  2. stores a delegation chain key in it if there is none (generated here, never in state)
-  3. first deploy only: builds both images in the shared registry and reads their digests
+  2. stores a delegation chain key and the payment-hold agent's credential in it if there
+     are none (generated here, never in state)
+  3. first deploy of an app only: builds its image in the shared registry, reads the digest
      (afterwards the deploy-lab workflow rolls out signed images; -BuildImages forces a build)
   4. applies the rest with the images pinned by digest (NFR-SEC-001), and waits for ready
   Changes nothing of MCP Gateway or MiniBank except: a database and an Entra admin on the
-  shared PostgreSQL server, and image repositories a2agw / a2agw-echo in the shared registry.
+  shared PostgreSQL server, and image repositories a2agw* in the shared registry. One role assignment on
+  the Azure AI account in terraform.tfvars lets the payment-hold agent call its model.
 .EXAMPLE
   ./scripts/lab-deploy.ps1
 #>
@@ -22,7 +24,7 @@ param(
 Initialize-LabTerraform
 # Placeholders for the targeted first step only; the image variables are not used there.
 $zero = 'sha256:' + ('0' * 64)
-[string[]] $noImages = @("-var=gateway_image=a2agw@$zero", "-var=echo_image=a2agw-echo@$zero")
+[string[]] $noImages = @("-var=gateway_image=a2agw@$zero", "-var=echo_image=a2agw-echo@$zero", "-var=payment_hold_image=a2agw-payment-hold@$zero")
 
 Write-Host '== 1/4 Key Vault'
 terraform "-chdir=$TfDir" apply '-input=false' @approve @noImages `
@@ -30,14 +32,17 @@ terraform "-chdir=$TfDir" apply '-input=false' @approve @noImages `
   '-target=data.azurerm_container_registry.shared'  # so the acr_name output is saved
 $vault = terraform "-chdir=$TfDir" output -raw key_vault_name
 
-Write-Host '== 2/4 delegation chain key'
+Write-Host '== 2/4 generated secrets'
 $has = az keyvault secret list --vault-name $vault --query "[?name=='chain-keys'] | length(@)" -o tsv
 if ($has -eq '0') {
-  $bytes = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
-  $key = [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
-  Set-VaultSecret $vault 'chain-keys' (ConvertTo-Json @($key) -Compress)
+  Set-VaultSecret $vault 'chain-keys' (ConvertTo-Json @(New-RandomKey) -Compress)
   Write-Host 'chain-keys stored (new key)'
 } else { Write-Host 'chain-keys present (kept)' }
+$has = az keyvault secret list --vault-name $vault --query "[?name=='payment-hold-token'] | length(@)" -o tsv
+if ($has -eq '0') {
+  Set-VaultSecret $vault 'payment-hold-token' (New-RandomKey)
+  Write-Host 'payment-hold-token stored (new)'
+} else { Write-Host 'payment-hold-token present (kept)' }
 
 Write-Host '== 3/4 images'
 $acr = terraform "-chdir=$TfDir" output -raw acr_name
@@ -55,10 +60,17 @@ if ($running -and -not $BuildImages) {
   $gw = az acr repository show -n $acr --image "a2agw:$ImageTag" --query digest -o tsv
   $echo = az acr repository show -n $acr --image "a2agw-echo:$ImageTag" --query digest -o tsv
 }
-Write-Host "a2agw@$gw`na2agw-echo@$echo"
+$hold = $null  # added later than the others (ADR 0007), so its app can be missing on its own
+try { $hold = az containerapp show -g $ResourceGroup -n a2agw-payment-hold --query 'properties.template.containers[0].image' -o tsv 2>$null } catch { }
+if ($hold -and -not $BuildImages) { $hold = ($hold -split '@')[1] }
+else {
+  az acr build -r $acr -t "a2agw-payment-hold:$ImageTag" -f docker/payment-hold.Dockerfile $Root --no-logs -o none
+  $hold = az acr repository show -n $acr --image "a2agw-payment-hold:$ImageTag" --query digest -o tsv
+}
+Write-Host "a2agw@$gw`na2agw-echo@$echo`na2agw-payment-hold@$hold"
 
 Write-Host '== 4/4 infrastructure and apps'
-terraform "-chdir=$TfDir" apply '-input=false' @approve "-var=gateway_image=a2agw@$gw" "-var=echo_image=a2agw-echo@$echo"
+terraform "-chdir=$TfDir" apply '-input=false' @approve "-var=gateway_image=a2agw@$gw" "-var=echo_image=a2agw-echo@$echo" "-var=payment_hold_image=a2agw-payment-hold@$hold"
 $url = terraform "-chdir=$TfDir" output -raw gateway_url
 Wait-GatewayReady $url
 Write-Host "gateway: $url  (A2AGW_DEPLOYED_URL for tests/test_deployed.py)"

@@ -49,7 +49,7 @@ def send(alias: str, text: str, version: str = "1.0", **headers: str) -> httpx.R
             "A2A-Version": version,
             **headers,
         },
-        timeout=60,
+        timeout=75,  # above the gateway's own 60 s downstream limit
     )
 
 
@@ -61,7 +61,7 @@ def test_agents_listed() -> None:
     resp = httpx.get(
         f"{URL}/agents", headers={"Authorization": f"Bearer {token('ORCHESTRATOR')}"}, timeout=30
     )
-    assert {a["alias"] for a in resp.json()["agents"]} == {"echo", "echo-legacy"}
+    assert {a["alias"] for a in resp.json()["agents"]} == {"echo", "echo-legacy", "payment-hold"}
 
 
 @pytest.mark.parametrize("alias", ["echo", "echo-legacy"])
@@ -71,6 +71,19 @@ def test_send_message_both_versions(alias: str) -> None:
     task = resp.json()["result"]["task"]
     assert task["status"]["state"] == "TASK_STATE_COMPLETED"
     assert "hello lab" in json.dumps(task["artifacts"])
+
+
+@pytest.mark.req("REG-003")
+def test_payment_hold_agent_end_to_end() -> None:
+    """Gateway -> agent -> MCP Gateway -> both MiniBank tools, with a real model (ADR 0007)."""
+    resp = send("payment-hold", "Why is PAY-1042 on hold?")
+    assert resp.status_code == 200, resp.text
+    task = resp.json()["result"]["task"]
+    assert task["status"]["state"] == "TASK_STATE_COMPLETED", task["status"]
+    evidence = next(a for a in task["artifacts"] if a["name"] == "evidence")["parts"][0]["data"]
+    assert evidence["status"] == "held"
+    assert evidence["reason"] == "BEN_VERIFICATION"
+    assert evidence["policy_id"] == "MB-BEN-001"
 
 
 def test_unknown_agent_is_not_found() -> None:
