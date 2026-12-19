@@ -55,7 +55,7 @@ if ($running -and -not $BuildImages) {
   $gw = ($running -split '@')[1]; $echo = ($echoRunning -split '@')[1]
   Write-Host 'apps exist: keeping the running images (new images: the deploy-lab workflow)'
 } else {
-  az acr build -r $acr -t "a2agw:$ImageTag" -f docker/Dockerfile $Root --no-logs -o none
+  az acr build -r $acr -t "a2agw:$ImageTag" --build-arg "REGISTRY_RELEASE=$(git -C $Root log -1 --format=%ct)" -f docker/Dockerfile $Root --no-logs -o none
   az acr build -r $acr -t "a2agw-echo:$ImageTag" -f docker/echo-agent.Dockerfile $Root --no-logs -o none
   $gw = az acr repository show -n $acr --image "a2agw:$ImageTag" --query digest -o tsv
   $echo = az acr repository show -n $acr --image "a2agw-echo:$ImageTag" --query digest -o tsv
