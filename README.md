@@ -1,8 +1,8 @@
 # A2A Gateway
 
-A governed entry point between A2A callers (orchestrators, agents) and a fleet of A2A agents: one place for discovery, caller identity, authorization, task ownership, audit and, later, delegation limits and budgets. It is the A2A counterpart of [MCP Gateway](https://github.com/net9876/mcp-gateway) and uses the same identity, policy and audit patterns.
+A governed entry point between A2A callers (orchestrators, agents) and a fleet of A2A agents: one place for discovery, caller identity, authorization, task ownership, delegation limits, budgets and audit. It is the A2A counterpart of [MCP Gateway](https://github.com/net9876/mcp-gateway) and uses the same identity, policy and audit patterns.
 
-Status: **M3 delegation and traffic control done locally** (M3a–M3d); next is M4 (Azure lab). Not deployed anywhere. Design: [requirements](docs/requirements.md), [architecture](docs/architecture.md), [implementation brief](docs/implementation-brief.md), [ADRs](docs/adr/). Background: [A2A Gateway: architecture, governance and implementation](https://handsonazure.com/a2a-gateway-architecture-governance-implementation/).
+Status: **M4 done, running in an Azure lab** on Container Apps since 2026-12-15, with two echo test agents behind it and cosign-signed images rolled out by GitHub Actions. It is a lab build, not a production service. Not started: the first real agent and M5 (interoperability and hardening). What is live and what is covered by tests only: [project page](https://handsonazure.com/projects/a2a-gateway/). Design: [requirements](docs/requirements.md), [architecture](docs/architecture.md), [implementation brief](docs/implementation-brief.md), [ADRs](docs/adr/). Background: [A2A Gateway: architecture, governance and implementation](https://handsonazure.com/a2a-gateway-architecture-governance-implementation/).
 
 ## What works today
 
