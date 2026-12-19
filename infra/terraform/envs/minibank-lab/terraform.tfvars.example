@@ -1,6 +1,8 @@
 # Copy to terraform.tfvars (git-ignored). Images are passed by scripts/lab-deploy.ps1.
 mcp_lab_suffix    = "<suffix of cae-mcpgw-*, acrmcpgw*, psql-mcpgw-*>"
 allowed_ip_ranges = []
+# Existing Azure AI account the payment-hold agent calls (ADR 0007)
+model = { account = "<account>", resource_group = "<rg>", deployment = "gpt-4.1-mini" }
 # otlp_endpoint   = "https://otlp-gateway-<region>.grafana.net/otlp"  # after the otlp-headers secret
 
 # gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix

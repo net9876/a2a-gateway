@@ -1,6 +1,6 @@
 name: build-image
 
-# Builds both images on every PR and on main: smoke test, Trivy (HIGH/CRITICAL fails),
+# Builds the images on every PR and on main: smoke test, Trivy (HIGH/CRITICAL fails),
 # CycloneDX SBOM. Nothing is pushed here; deploy-lab.yml pushes, signs and rolls out.
 on:
   pull_request:
@@ -21,6 +21,8 @@ jobs:
             file: docker/Dockerfile
           - name: a2agw-echo
             file: docker/echo-agent.Dockerfile
+          - name: a2agw-payment-hold
+            file: docker/payment-hold.Dockerfile
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4

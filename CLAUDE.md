@@ -25,7 +25,7 @@ A2AGW_TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest tests/test_store.
 
 ## Layout
 
-`src/a2agw/`: `admin/` (admin API), `store/` (database, migrations, registry apply and kill switch), `dataplane/` (routes, routing `RequestHandler`, downstream clients and card cache, delegation chain, admission, tracing), `telemetry.py` (OTLP export), `identity/` (Entra tokens), `policy/` (allow-list; OPA in M2), `tasks/` (ownership store), `registry/` (manifests, card pin and rewrite), `audit/`. Manifests in `registry/`, fixture agent in `examples/`.
+`src/a2agw/`: `admin/` (admin API), `store/` (database, migrations, registry apply and kill switch), `dataplane/` (routes, routing `RequestHandler`, downstream clients and card cache, delegation chain, admission, tracing), `telemetry.py` (OTLP export), `identity/` (Entra tokens), `policy/` (allow-list; OPA in M2), `tasks/` (ownership store), `registry/` (manifests, card pin and rewrite), `audit/`. Manifests in `registry/`, fixture agent in `examples/`. `agents/payment_hold/`: the first real agent (ADR 0007), its own image and dependency group; it must not import `a2agw`.
 
 ## Rules (do not relax without the owner)
 

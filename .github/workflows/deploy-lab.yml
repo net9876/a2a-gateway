@@ -1,7 +1,7 @@
 # Roll out A2A Gateway to the Azure lab (M4c, NFR-SEC-001). Manual, main only, and gated by
 # the GitHub environment "lab" (required reviewer). Signs in with OIDC as a2agw-deploy-github
 # (infra/terraform/envs/minibank-lab/github.tf), which may only push images to the shared
-# registry and update A2A Gateway's three container apps. Infrastructure changes are not
+# registry and update A2A Gateway's four container apps. Infrastructure changes are not
 # made here: they go through `terraform apply` (scripts/lab-deploy.ps1) run by a person.
 #
 # Images are built and scanned on the runner, pushed, signed with cosign keyless (the
@@ -55,7 +55,8 @@ jobs:
           echo "SERVER=$server" >> "$GITHUB_ENV"
       - name: build, smoke, scan
         run: |
-          for img in a2agw:docker/Dockerfile a2agw-echo:docker/echo-agent.Dockerfile; do
+          for img in a2agw:docker/Dockerfile a2agw-echo:docker/echo-agent.Dockerfile \
+                     a2agw-payment-hold:docker/payment-hold.Dockerfile; do
             repo="${img%%:*}"
             docker buildx build --load -t "$SERVER/$repo:$TAG" -f "${img#*:}" .
             ./scripts/image-smoke.sh "$SERVER/$repo:$TAG" "$repo"
@@ -74,9 +75,16 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+      - name: trivy a2agw-payment-hold (HIGH/CRITICAL)
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.SERVER }}/a2agw-payment-hold:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
       - name: push and sign (cosign keyless)
         run: |
-          for repo in a2agw a2agw-echo; do
+          for repo in a2agw a2agw-echo a2agw-payment-hold; do
             docker push -q "$SERVER/$repo:$TAG"
             ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$SERVER/$repo:$TAG")"
             case "$ref" in "$SERVER/$repo@sha256:"*) ;; *) echo "unexpected digest ref $ref"; exit 1;; esac
@@ -85,22 +93,24 @@ jobs:
           done
       - name: verify signatures
         run: |
-          for ref in "$a2agw" "$a2agw_echo"; do
+          for ref in "$a2agw" "$a2agw_echo" "$a2agw_payment_hold"; do
             cosign verify "$ref" --certificate-identity "$IDENTITY" \
               --certificate-oidc-issuer "$ISSUER" -o text > /dev/null
             echo "verified $ref"
           done
       - name: roll out (by digest)
         run: |
+          # The agent first: the new gateway image pins the card this one serves.
+          az containerapp update -g "$RG" -n a2agw-payment-hold --container-name agent --image "$a2agw_payment_hold" -o none
           az containerapp update -g "$RG" -n a2agw-gateway --container-name gateway --image "$a2agw" -o none
           for app in a2agw-echo a2agw-echo-legacy; do
             az containerapp update -g "$RG" -n "$app" --container-name agent --image "$a2agw_echo" -o none
           done
       - name: smoke test
         run: |
-          for app in a2agw-gateway a2agw-echo a2agw-echo-legacy; do
+          for app in a2agw-gateway a2agw-echo a2agw-echo-legacy a2agw-payment-hold; do
             running="$(az containerapp show -g "$RG" -n "$app" --query 'properties.template.containers[0].image' -o tsv)"
-            case "$app" in a2agw-gateway) want="$a2agw";; *) want="$a2agw_echo";; esac
+            case "$app" in a2agw-gateway) want="$a2agw";; a2agw-payment-hold) want="$a2agw_payment_hold";; *) want="$a2agw_echo";; esac
             test "$running" = "$want" || { echo "$app runs $running, want $want"; exit 1; }
           done
           fqdn="$(az containerapp show -g "$RG" -n a2agw-gateway --query properties.configuration.ingress.fqdn -o tsv)"

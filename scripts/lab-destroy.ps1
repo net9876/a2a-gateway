@@ -11,7 +11,7 @@ param([switch] $AutoApprove, [switch] $Images)
 Initialize-LabTerraform
 $acr = terraform "-chdir=$TfDir" output -raw acr_name
 $zero = 'sha256:' + ('0' * 64)
-terraform "-chdir=$TfDir" destroy '-input=false' @approve "-var=gateway_image=a2agw@$zero" "-var=echo_image=a2agw-echo@$zero"
+terraform "-chdir=$TfDir" destroy '-input=false' @approve "-var=gateway_image=a2agw@$zero" "-var=echo_image=a2agw-echo@$zero" "-var=payment_hold_image=a2agw-payment-hold@$zero"
 if ($Images -and $acr) {
-  foreach ($r in 'a2agw', 'a2agw-echo') { az acr repository delete -n $acr --repository $r --yes -o none }
+  foreach ($r in 'a2agw', 'a2agw-echo', 'a2agw-payment-hold') { az acr repository delete -n $acr --repository $r --yes -o none }
 }

@@ -47,6 +47,13 @@ resource "azurerm_container_app" "gateway" {
     identity            = azurerm_user_assigned_identity.gateway.id
   }
 
+  # Downstream credential of the payment-hold agent (manifest credential env, ADR 0007).
+  secret {
+    name                = "payment-hold-token"
+    key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/payment-hold-token"
+    identity            = azurerm_user_assigned_identity.gateway.id
+  }
+
   dynamic "secret" {
     for_each = local.otlp_on ? [1] : []
     content {
@@ -93,6 +100,10 @@ resource "azurerm_container_app" "gateway" {
       env {
         name        = "A2AGW_CHAIN_KEYS"
         secret_name = "chain-keys"
+      }
+      env {
+        name        = "PAYMENT_HOLD_TOKEN"
+        secret_name = "payment-hold-token"
       }
       dynamic "env" {
         for_each = local.otlp_on ? [1] : []

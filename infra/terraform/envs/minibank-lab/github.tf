@@ -1,6 +1,6 @@
 # M4c: identity of the deploy-lab GitHub Actions workflow (OIDC, no secret). A token is
 # issued only to jobs in the GitHub environment "lab" (required reviewer). It may push
-# images to the shared registry and roll out A2A Gateway's three container apps, nothing
+# images to the shared registry and roll out A2A Gateway's four container apps, nothing
 # else: no rights on the resource group (MiniBank's) or on MCP Gateway's apps.
 # Infrastructure changes stay with `terraform apply` run by a person (scripts/lab-deploy.ps1).
 
@@ -58,6 +58,7 @@ resource "azurerm_role_assignment" "deploy_acr_push" {
 resource "azurerm_role_assignment" "deploy_apps" {
   for_each = merge(
     { (azurerm_container_app.gateway.name) = azurerm_container_app.gateway.id },
+    { (azurerm_container_app.payment_hold.name) = azurerm_container_app.payment_hold.id },
     { for k, app in azurerm_container_app.echo : k => app.id },
   )
   scope                = each.value
@@ -69,6 +70,13 @@ resource "azurerm_role_assignment" "deploy_apps" {
 # An app update sends the app's user-assigned identity again, which needs assign/action on it.
 resource "azurerm_role_assignment" "deploy_identity" {
   scope                = azurerm_user_assigned_identity.gateway.id
+  role_definition_name = "Managed Identity Operator"
+  principal_id         = azuread_service_principal.deploy.object_id
+  principal_type       = "ServicePrincipal"
+}
+
+resource "azurerm_role_assignment" "deploy_payment_hold_identity" {
+  scope                = azurerm_user_assigned_identity.payment_hold.id
   role_definition_name = "Managed Identity Operator"
   principal_id         = azuread_service_principal.deploy.object_id
   principal_type       = "ServicePrincipal"

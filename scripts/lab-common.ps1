@@ -16,6 +16,12 @@ function Get-LabOutputs {
   return $json | ConvertFrom-Json
 }
 
+# 256 random bits, base64url.
+function New-RandomKey {
+  $bytes = [byte[]]::new(32); [Security.Cryptography.RandomNumberGenerator]::Fill($bytes)
+  return [Convert]::ToBase64String($bytes).TrimEnd('=').Replace('+', '-').Replace('/', '_')
+}
+
 # Sets a Key Vault secret through a temporary file, so the value is never on a command line.
 function Set-VaultSecret([string] $Vault, [string] $Name, [string] $Value) {
   $tmp = New-TemporaryFile
