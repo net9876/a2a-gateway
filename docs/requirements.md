@@ -107,7 +107,7 @@ Priority: **M** must (R1), **S** should (R1 if time allows), **C** could (R2).
 | --- | --- | --- |
 | PROTO-001 | Inbound A2A 1.0 and 0.3 over JSON-RPC on the same endpoint `POST /agents/{alias}`; the version comes from `A2A-Version` (absent = 0.3). Other versions: `VersionNotSupportedError`. | M |
 | PROTO-002 | Outbound version chosen from the downstream card: 1.0 if offered, else 0.3. Any inbound version works with any downstream version. | M |
-| PROTO-003 | Supported methods: send, streaming send (SSE), get task, cancel task, subscribe to task. `ListTasks` is answered from the gateway's ownership store, never from the agent's own list (which holds every caller's tasks): pages come from the store, each task is read with `GetTask`, status and timestamp filters apply after the read (M2a). Push notification methods: `PushNotificationNotSupportedError`. Extended card: `ExtendedAgentCardNotConfiguredError`. | M |
+| PROTO-003 | Supported methods: send, streaming send (SSE), get task, cancel task, subscribe to task. `ListTasks` is answered from the gateway's ownership store, never from the agent's own list (which holds every caller's tasks): pages come from the store, each task is read with `GetTask`, status and timestamp filters apply after the read (M2a). Push notification methods, and a push configuration inside a send: `PushNotificationNotSupportedError`. Extended card: `ExtendedAgentCardNotConfiguredError`. | M |
 | PROTO-004 | Downstream errors keep their A2A error code; transport failures become `InternalError` with a generic message. | M |
 | PROTO-005 | Request size limit (default 1 MiB) and downstream timeouts (connect 5 s, request 60 s, stream idle 300 s), all configurable. | S |
 | PROTO-006 | HTTP+JSON and gRPC bindings. | C |
