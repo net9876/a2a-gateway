@@ -189,5 +189,5 @@ Design: ADR 0009. GRT-001 and GRT-002 are in the gateway. The others are shown i
 - **[A-02]** Push notifications are out of R1.
 - **[A-03]** Azure lab, when approved, follows MCP Gateway's boundaries (`rg-minibank-lab`, separate state key, owner-approved applies).
 - **[Q-01]** Should user-delegated calls (`agent_for_user`, on-behalf-of) be in R1 or R2? Proposed R2.
-- **[Q-03]** Per-skill authorization (AUZ-002): trust a skill ID in message metadata (a convention between our callers), or wait for the protocol to define one? Proposed: wait; revisit at M5.
+- **[Q-03]** Per-skill authorization (AUZ-002): trust a skill ID in message metadata (a convention between our callers), or wait for the protocol to define one? Proposed: wait. Checked at M5 (2026-12-22): in A2A 1.0.1, the latest release, a message still cannot name a skill, so the proposal stands.
 - **[Q-02]** Which real agents to onboard first after the fixtures (MiniBank agents, Foundry agents from the AI-500 lab)? Decided 2026-12-19: a new payment-hold analyst using MiniBank tools through MCP Gateway (ADR 0007).
