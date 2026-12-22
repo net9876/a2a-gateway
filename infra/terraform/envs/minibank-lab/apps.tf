@@ -14,6 +14,9 @@ locals {
     A2AGW_DATABASE_ENTRA_AUTH       = "true"
     A2AGW_DATABASE_MIGRATE_ON_START = "true"
     A2AGW_AZURE_CLIENT_ID           = azurerm_user_assigned_identity.gateway.client_id
+    # The payment-hold agent, MCP Gateway and its tool servers may all start from zero (ADR 0007).
+    # With this gateway's own start (about 50 s) it stays below the ingress limit of 240 s.
+    A2AGW_REQUEST_TIMEOUT_SECONDS = "180"
     # Two replicas at most share every limit through the database (ADR 0004).
     OTEL_SERVICE_NAME = "a2agw"
   }, local.otlp_on ? { OTEL_EXPORTER_OTLP_ENDPOINT = var.otlp_endpoint } : {})

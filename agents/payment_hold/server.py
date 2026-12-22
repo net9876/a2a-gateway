@@ -46,8 +46,9 @@ log = logging.getLogger("payment_hold")
 
 CARD_PATH = "/.well-known/agent-card.json"
 MODEL_SCOPE = "https://cognitiveservices.azure.com/.default"
-# Below the gateway's 60 s downstream deadline, so the caller gets this agent's answer.
-DEADLINE_SECONDS = 50.0
+# Covers MCP Gateway and its tool servers starting from zero (ADR 0007). Below the lab
+# gateway's downstream deadline, so the caller gets this agent's answer.
+DEADLINE_SECONDS = 150.0
 
 
 def make_card(url: str) -> AgentCard:

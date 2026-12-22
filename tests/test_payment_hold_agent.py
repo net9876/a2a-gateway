@@ -4,6 +4,7 @@ in-memory MCP server that has MCP Gateway's tool names."""
 from __future__ import annotations
 
 import json
+import re
 import sys
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
@@ -31,8 +32,13 @@ from .conftest import AUDIENCE, CHAIN_KEY, CLIENT_IDS, GATEWAY, ISSUER, Harness,
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agents"))
 from payment_hold.analyst import Analyst, CallTool  # noqa: E402
-from payment_hold.server import RequireBearer, create_app, make_card  # noqa: E402
-from payment_hold.tools import tool_caller  # noqa: E402
+from payment_hold.server import (  # noqa: E402
+    DEADLINE_SECONDS,
+    RequireBearer,
+    create_app,
+    make_card,
+)
+from payment_hold.tools import REPLY_SECONDS, tool_caller  # noqa: E402
 
 AGENT_TOKEN = "agent-credential-for-tests"
 Reply = dict[str, Any]
@@ -146,6 +152,15 @@ async def world(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[Wo
 
 def artifact(task: dict[str, Any], name: str) -> dict[str, Any]:
     return next(a for a in task["artifacts"] if a["name"] == name)["parts"][0]
+
+
+@pytest.mark.req("PROTO-005")
+def test_time_limits_nest_from_the_tools_to_the_ingress() -> None:
+    """Each hop outlasts the one it waits for, so the caller gets the agent's own answer."""
+    apps = (ROOT / "infra/terraform/envs/minibank-lab/apps.tf").read_text(encoding="utf-8")
+    found = re.search(r'A2AGW_REQUEST_TIMEOUT_SECONDS\s*=\s*"(\d+)"', apps)
+    assert found
+    assert REPLY_SECONDS < DEADLINE_SECONDS < float(found[1]) < 240
 
 
 @pytest.mark.req("REG-003")

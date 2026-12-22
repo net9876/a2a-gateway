@@ -1,6 +1,7 @@
-"""Live checks against the Azure lab (M4). Skipped unless A2AGW_DEPLOYED_URL is set.
+"""Live checks against the Azure lab (M4): ``uv run pytest -m live tests/test_deployed.py``.
+Skipped unless A2AGW_DEPLOYED_URL is set.
 
-Environment (from the git-ignored .env; scripts/lab-agent-secret.ps1 writes the secrets):
+Environment (from the git-ignored .env; scripts/lab-caller-secret.ps1 writes the secrets):
 A2AGW_DEPLOYED_URL, A2AGW_LAB_TENANT_ID, A2AGW_LAB_GATEWAY_CLIENT_ID,
 A2AGW_LAB_ORCHESTRATOR_CLIENT_ID / _SECRET, A2AGW_LAB_ADMIN_CLIENT_ID / _SECRET.
 """
@@ -16,7 +17,10 @@ import httpx
 import pytest
 
 URL = os.environ.get("A2AGW_DEPLOYED_URL", "").rstrip("/")
-pytestmark = pytest.mark.skipif(not URL, reason="A2AGW_DEPLOYED_URL not set (live lab only)")
+pytestmark = [
+    pytest.mark.live,
+    pytest.mark.skipif(not URL, reason="A2AGW_DEPLOYED_URL not set (live lab only)"),
+]
 
 
 def token(who: str) -> str:
@@ -49,7 +53,7 @@ def send(alias: str, text: str, version: str = "1.0", **headers: str) -> httpx.R
             "A2A-Version": version,
             **headers,
         },
-        timeout=75,  # above the gateway's own 60 s downstream limit
+        timeout=235,  # above the lab gateway's 180 s downstream limit plus its own cold start
     )
 
 
