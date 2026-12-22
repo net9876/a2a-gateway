@@ -123,6 +123,6 @@ jobs:
       - run: uv sync --locked
       - name: load test
         run: |
-          uv run python scripts/load_test.py --workers 1 4 8 \
+          uv run python scripts/load_test.py --rates 10 40 80 \
             --database-url postgresql+asyncpg://postgres:ci-only@localhost:5432/a2agw \
             | tee -a "$GITHUB_STEP_SUMMARY"

@@ -15,8 +15,11 @@ Two numbers per run:
 * ``added``: the median call through the gateway minus the median call straight to the agent,
   as the client sees it. It includes the HTTP server and one more connection.
 
-The load is closed-loop: each worker sends its next call when the last one is answered. Only
-loopback addresses are used; there is no option to aim this at a deployment.
+Calls start at a fixed rate, whether or not earlier ones are answered, so a slow gateway is not
+spared. The last phase (``max``) keeps 8 calls in flight instead and shows the throughput limit
+of one process; its overhead is mostly waiting for CPU. The load generator, agent, gateway and
+database share one machine here. Only loopback addresses are used; there is no option to aim
+this at a deployment.
 """
 
 from __future__ import annotations
@@ -53,6 +56,7 @@ ISSUER = "https://load.a2agw.invalid/v2.0"
 AUDIENCE = "api://a2agw-load"
 CLIENT_ID = "load-client"
 TARGET_MS = 20.0
+MAX_IN_FLIGHT = 8
 
 
 def percentile(values: list[float], p: float) -> float:
@@ -119,7 +123,7 @@ def run_gateway(port: int, env: dict[str, str], stop: Any, results: Any) -> None
 
 @dataclass
 class Phase:
-    workers: int
+    rate: int
     started_ns: int
     ended_ns: int
     calls: int
@@ -136,30 +140,40 @@ def _body(text: str) -> dict[str, Any]:
     }
 
 
-async def drive(url: str, headers: dict[str, str], workers: int, seconds: float) -> Phase:
+async def drive(url: str, headers: dict[str, str], rate: int, seconds: float) -> Phase:
+    """``rate`` calls per second; 0 keeps ``MAX_IN_FLIGHT`` calls open instead."""
     latencies: list[float] = []
     text = "please summarise the open invoices of the last quarter " * 4
-    limits = httpx.Limits(max_connections=workers, max_keepalive_connections=workers)
-    async with httpx.AsyncClient(headers=headers, limits=limits, timeout=30) as http:
+    async with httpx.AsyncClient(headers=headers, timeout=30) as http:
+
+        async def call(keep: bool) -> None:
+            begin = time.perf_counter()
+            resp = await http.post(url, json=_body(text))
+            took = (time.perf_counter() - begin) * 1000
+            if resp.status_code != 200 or "result" not in resp.json():
+                raise RuntimeError(f"call failed: {resp.status_code} {resp.text[:300]}")
+            if keep:
+                latencies.append(took)
 
         async def worker(until: float, keep: bool) -> None:
             while time.perf_counter() < until:
-                begin = time.perf_counter()
-                resp = await http.post(url, json=_body(text))
-                took = (time.perf_counter() - begin) * 1000
-                if resp.status_code != 200 or "result" not in resp.json():
-                    raise SystemExit(f"call failed: {resp.status_code} {resp.text[:300]}")
-                if keep:
-                    latencies.append(took)
+                await call(keep)
 
         async def burst(duration: float, keep: bool) -> None:
-            until = time.perf_counter() + duration
-            await asyncio.gather(*(worker(until, keep) for _ in range(workers)))
+            begin = time.perf_counter()
+            async with asyncio.TaskGroup() as tasks:
+                if rate == 0:
+                    for _ in range(MAX_IN_FLIGHT):
+                        tasks.create_task(worker(begin + duration, keep))
+                    return
+                for i in range(int(rate * duration)):
+                    await asyncio.sleep(max(0.0, begin + i / rate - time.perf_counter()))
+                    tasks.create_task(call(keep))
 
         await burst(min(2.0, seconds / 4), keep=False)  # connections, caches
         started = time.time_ns()
         await burst(seconds, keep=True)
-        return Phase(workers, started, time.time_ns(), len(latencies), latencies)
+        return Phase(rate, started, time.time_ns(), len(latencies), latencies)
 
 
 def _wait_for(url: str) -> dict[str, Any]:
@@ -229,7 +243,7 @@ def _identity(root: Path) -> tuple[Path, str]:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0] if __doc__ else None)
     parser.add_argument("--seconds", type=float, default=8, help="measured time per phase")
-    parser.add_argument("--workers", type=int, nargs="+", default=[1, 8])
+    parser.add_argument("--rates", type=int, nargs="+", default=[10, 40], help="calls per second")
     parser.add_argument("--database-url", default=None, help="an empty database for this run")
     parser.add_argument("--fail-over-target", action="store_true", help="exit 1 above 20 ms")
     args = parser.parse_args()
@@ -271,12 +285,12 @@ def main() -> None:
         _wait_for(gateway_url + "/healthz")
         auth = {"Authorization": f"Bearer {token}", "A2A-Version": "1.0"}
         direct, through = [], []
-        for workers in args.workers:
+        for rate in [*args.rates, 0]:
             direct.append(
-                asyncio.run(drive(agent_url, {"A2A-Version": "1.0"}, workers, args.seconds / 2))
+                asyncio.run(drive(agent_url, {"A2A-Version": "1.0"}, rate, args.seconds / 2))
             )
             through.append(
-                asyncio.run(drive(f"{gateway_url}/agents/echo", auth, workers, args.seconds))
+                asyncio.run(drive(f"{gateway_url}/agents/echo", auth, rate, args.seconds))
             )
         stop.set()
         spans: list[tuple[int, float]] = results.get(timeout=60)
@@ -287,7 +301,9 @@ def main() -> None:
     print(
         f"{platform.system()}, Python {platform.python_version()}, {os.cpu_count()} CPUs, {database}"
     )
-    print("| workers | calls | calls/s | overhead p50 | overhead p95 | overhead p99 | added p50 |")
+    print(
+        "| target rate | calls | calls/s | overhead p50 | overhead p95 | overhead p99 | added p50 |"
+    )
     print("| ---: | ---: | ---: | ---: | ---: | ---: | ---: |")
     worst = 0.0
     for straight, phase in zip(direct, through, strict=True):
@@ -295,9 +311,10 @@ def main() -> None:
         rate = phase.calls / ((phase.ended_ns - phase.started_ns) / 1e9)
         added = statistics.median(phase.latencies) - statistics.median(straight.latencies)
         p50, p95, p99 = (percentile(values, p) for p in (50, 95, 99))
-        worst = max(worst, p95)
+        if phase.rate:
+            worst = max(worst, p95)
         print(
-            f"| {phase.workers} | {phase.calls} | {rate:.0f} | {p50:.1f} ms | {p95:.1f} ms "
+            f"| {phase.rate or 'max'} | {phase.calls} | {rate:.0f} | {p50:.1f} ms | {p95:.1f} ms "
             f"| {p99:.1f} ms | {added:.1f} ms |"
         )
     if args.fail_over_target and worst > TARGET_MS:
