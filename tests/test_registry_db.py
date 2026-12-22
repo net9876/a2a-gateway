@@ -471,3 +471,28 @@ async def test_migrate_on_start_builds_an_empty_database(
     )
     async with running(h):
         assert await _send(h) == 200
+
+
+# --- protected agents ---------------------------------------------------------------------
+
+
+@pytest.mark.req("GRT-002")
+async def test_a_protected_section_survives_the_database(
+    db_harness: Callable[..., Any], tmp_path: Path
+) -> None:
+    """Lost on the way through the database, the section would switch the check off."""
+    h = await db_harness()
+    rule = {
+        "action": "refund.create",
+        "audience": "billing",
+        "max_amount_minor": 100,
+        "currencies": ["USD"],
+    }
+    _edit(tmp_path / "registry" / "agents" / "echo.yaml", protected=rule)
+    async with running(h):
+        resp = await h.gw.post(
+            "/agents/echo",
+            json={"jsonrpc": "2.0", "id": "1", "method": "SendMessage", "params": msg_v10("hi")},
+            headers=h.headers("caller-a"),
+        )
+    assert "authorization_denied" in resp.json()["error"]["message"]

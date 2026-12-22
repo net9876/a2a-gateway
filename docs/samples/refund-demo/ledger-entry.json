@@ -1,0 +1,10 @@
+{
+  "entry_id": "led_a291a2aaf243490fb391fed38c8bf16c",
+  "operation_id": "op_3b0eb8cb12714fc7b3e77132bb223fbf",
+  "approval_id": "apr_be1abbac5fb445359a4f36acf4079892",
+  "kind": "refund",
+  "payment_id": "PAY-1001",
+  "amount_minor": 10000,
+  "currency": "USD",
+  "recorded_at": "2026-12-22T14:18:07.436937+00:00"
+}

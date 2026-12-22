@@ -72,6 +72,13 @@ class Settings(BaseSettings):
     max_delegation_depth: int = Field(default=4, ge=1, le=32)
     """Most aliases on one delegation path, the originating agent included."""
 
+    # Protected operations (GRT-002, ADR 0009). Without both files every call to an agent with a
+    # `protected` section is refused; other agents are not affected.
+    grant_trust_file: Path | None = None
+    """JSON ``{role: {issuer: [Ed25519 public key]}}``: approval issuers and agents."""
+    decision_key_file: Path | None = None
+    """Ed25519 private key (PEM) the gateway signs its decisions with."""
+
     # Traffic control (BUD-001, BUD-002, DLG-002). Counted in the database when
     # database_url is set (shared by replicas), else in memory (one replica only).
     # An empty value turns that limit off.

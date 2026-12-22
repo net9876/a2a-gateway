@@ -1,0 +1,25 @@
+{
+  "agent": {
+    "billing-agent": [
+      "KouXodcaGbkhCjshvwpYNR4QR_XZs7tFn8iPUpthonE"
+    ],
+    "reporting-agent": [
+      "SxPNsth-DsXJJ2hgjFj_VmdzBR6XIsT6JSjRshpJT9s"
+    ]
+  },
+  "approval-issuer": {
+    "approval-issuer": [
+      "OqJifTo68KG52cSBjG5abrA1KQzOJ1TwZchBs7AE2hQ"
+    ]
+  },
+  "billing": {
+    "mock-billing": [
+      "XUuAKD6NR9Gis7WTJ58pr3HT8oy-9TAI7tSX_h92U3k"
+    ]
+  },
+  "gateway": {
+    "a2a-gateway": [
+      "XD4P98vpbIfCD-1C7D5JTJwMqroSawx-OUVq3Gd-Ayc"
+    ]
+  }
+}

@@ -26,6 +26,8 @@ from a2agw.dataplane.downstream import Catalog, HttpClientFactory, default_http_
 from a2agw.dataplane.handler import RoutingRequestHandler
 from a2agw.dataplane.limits import Rate
 from a2agw.dataplane.routes import Gateway, GatewayContextBuilder
+from a2agw.grants.enforce import ENFORCEMENT_POINT, GrantEnforcer
+from a2agw.grants.signed import Signer, Trust
 from a2agw.identity.tokens import (
     EntraTokenVerifier,
     JwksCache,
@@ -75,6 +77,15 @@ def build_verifier(
         callers=callers,
         user_client_ids=settings.user_client_ids,
         user_scope=settings.user_scope,
+    )
+
+
+def build_enforcer(settings: Settings) -> GrantEnforcer | None:
+    if settings.grant_trust_file is None or settings.decision_key_file is None:
+        return None
+    return GrantEnforcer(
+        Trust.from_file(settings.grant_trust_file),
+        Signer.from_pem(ENFORCEMENT_POINT, settings.decision_key_file),
     )
 
 
@@ -129,6 +140,7 @@ def create_app(
         audit=audit,
         request_timeout=settings.request_timeout_seconds,
         stream_idle_timeout=settings.stream_idle_seconds,
+        enforcer=build_enforcer(settings),
     )
     admission: AdmissionStore = (
         SqlAdmissionStore(sessionmaker(engine)) if engine is not None else MemoryAdmissionStore()
