@@ -257,6 +257,9 @@ class RoutingRequestHandler(RequestHandler):
 
     def _fail(self, call: _Call, exc: BaseException) -> A2AError:
         """Finish the audit event and map the exception for the caller (PROTO-004)."""
+        if isinstance(exc, PushNotificationNotSupportedError):
+            call.finish(self._audit, "unsupported", "deny")
+            return PushNotificationNotSupportedError()  # never an agent's own error text
         if isinstance(exc, TaskNotFoundError):
             call.finish(self._audit, "task_not_found", "deny")
             return exc
@@ -272,9 +275,6 @@ class RoutingRequestHandler(RequestHandler):
                 log.exception("downstream call failed")
             call.finish(self._audit, "downstream_unavailable", "error")
             return _downstream_failure()
-        if isinstance(exc, PushNotificationNotSupportedError):
-            call.finish(self._audit, "unsupported", "deny")
-            return exc
         call.finish(self._audit, type(exc).__name__, "error")
         return exc
 
