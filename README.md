@@ -17,6 +17,7 @@ Status: **M4 done, running in an Azure lab** on Container Apps since 2026-12-15,
 - Policy decisions by **OPA** (Rego in `policies/`) or the same rules in process; the gateway fails closed.
 - **Approval is a merged pull request** to `registry/`: `a2agw manifest apply` loads it with state-transition checks and records every change with before and after state. A **kill switch** turns an agent or a caller off on every replica; the admin API `/admin/v1` needs the `A2a.Admin` app role (ADR 0002).
 - **Delegation chain**: a signed `A2A-Gateway-Chain` header links agent-to-agent calls through the gateway; loops and paths deeper than the limit are refused (ADR 0003).
+- **Protected operations**: an agent whose manifest has a `protected` section gets a message only with a signed human approval for exactly that operation; agents can pass on less than they hold, never more ([ADR 0009](docs/adr/0009-human-approval-and-delegated-grants.md)). Shown end to end with mock payments, signed receipts, human review and a trace viewer in the [refund demo](docs/refund-demo.md). Not used in the lab.
 - **Traffic control** shared by all replicas: per-caller and per-agent rates and concurrency, a call budget and fan-out limit per delegation root; 429 with `Retry-After` (ADR 0004).
 - **Limits**: 1 MiB requests, a deadline on downstream calls and an idle timeout on streams.
 - **OpenTelemetry** spans over OTLP, the caller's trace continued to the agent with `traceparent`, and the trace ID in every audit event (ADR 0005).

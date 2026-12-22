@@ -1,0 +1,344 @@
+{
+  "view": {
+    "trace_id": "2fee2a0469a85abc91139fbd3c642f9b",
+    "verdict": {
+      "status": "UNKNOWN",
+      "by": null,
+      "reason_code": null,
+      "reason": "The gateway let the request pass, but the billing service recorded no decision."
+    },
+    "initiator": {
+      "name": "refund-desk",
+      "source": "signed in at the gateway"
+    },
+    "approver": {
+      "name": "alex.finance",
+      "source": "signed in at the approval issuer; approval verified"
+    },
+    "approved_minor": 10000,
+    "limit_minor": 10000,
+    "requested_minor": 10000,
+    "currency": "USD",
+    "requested_currency": "USD",
+    "payment_id": "PAY-1001",
+    "money": {
+      "state": "none",
+      "checked_at": "2026-12-22T14:18:35.923109+00:00",
+      "entry": null,
+      "payment_minor": 250000,
+      "refunded_minor": 36000,
+      "detail": "The ledger holds no refund for this request."
+    },
+    "hops": [
+      {
+        "name": "a2a-gateway",
+        "label": "A2A Gateway",
+        "state": "reached",
+        "note": "Recorded the call",
+        "limit_minor": null
+      },
+      {
+        "name": "reporting-agent",
+        "label": "Reporting agent",
+        "state": "reached",
+        "note": "Recorded the call",
+        "limit_minor": 10000
+      },
+      {
+        "name": "billing-agent",
+        "label": "Billing agent",
+        "state": "reached",
+        "note": "Recorded the call",
+        "limit_minor": 10000
+      },
+      {
+        "name": "mock-billing",
+        "label": "Billing service (mock)",
+        "state": "unknown",
+        "note": "No evidence either way",
+        "limit_minor": null
+      },
+      {
+        "name": "ledger",
+        "label": "Payment ledger (mock)",
+        "state": "unknown",
+        "note": "Holds no entry for this request",
+        "limit_minor": null
+      }
+    ],
+    "receipt": null,
+    "reviews": [],
+    "warnings": [
+      "The billing agent reported a refund, but the ledger does not confirm it."
+    ],
+    "ids": {
+      "approval_id": "apr_356173c200584b33b7c5779a5c70419f",
+      "operation_id": "op_42f4519c548a47a8964a4102c684ef0c",
+      "chain_root": "06199323de4e4b4f8dce870eba1735c4",
+      "grant_ref": "c325dccd353f338425aed0a022518d115e7b214dce43eaf631f2371a42066f43",
+      "decision_id": "dec_105592f9253645dca6acd1ac15cf9314"
+    },
+    "timeline": [
+      {
+        "event_id": "evt_0d8d24c195bc4f99910b357fbc7e288b",
+        "time": "2026-12-22T14:18:33.360584+00:00",
+        "component": "a2a-gateway",
+        "label": "A2A Gateway",
+        "text": "Recorded that the call to Reporting agent went through",
+        "decision": null,
+        "reason_code": null,
+        "reason": null,
+        "requested_minor": null,
+        "limit_minor": null,
+        "currency": null,
+        "note": null,
+        "checks_passed": [],
+        "signature": null
+      },
+      {
+        "event_id": "evt_f4b75cc6704a4ed89f8e2cfb551a07a7",
+        "time": "2026-12-22T14:18:33.369175+00:00",
+        "component": "reporting-agent",
+        "label": "Reporting agent",
+        "text": "Received the request",
+        "decision": null,
+        "reason_code": null,
+        "reason": null,
+        "requested_minor": null,
+        "limit_minor": null,
+        "currency": null,
+        "note": null,
+        "checks_passed": [],
+        "signature": null
+      },
+      {
+        "event_id": "evt_85d76fee858141e8a0e38b2c976467fc",
+        "time": "2026-12-22T14:18:33.373797+00:00",
+        "component": "approval-issuer",
+        "label": "Approval issuer",
+        "text": "Recorded the approval of alex.finance",
+        "decision": null,
+        "reason_code": null,
+        "reason": null,
+        "requested_minor": null,
+        "limit_minor": 10000,
+        "currency": "USD",
+        "note": null,
+        "checks_passed": [],
+        "signature": null
+      },
+      {
+        "event_id": "evt_a8bf67f82aa14a59abdab8f2c33afaa9",
+        "time": "2026-12-22T14:18:33.384616+00:00",
+        "component": "reporting-agent",
+        "label": "Reporting agent",
+        "text": "Asked Billing agent for the refund",
+        "decision": null,
+        "reason_code": null,
+        "reason": null,
+        "requested_minor": 10000,
+        "limit_minor": null,
+        "currency": "USD",
+        "note": null,
+        "checks_passed": [],
+        "signature": null
+      },
+      {
+        "event_id": "evt_354dd1a8cc9b44c5ad8a916f0a9bdf14",
+        "time": "2026-12-22T14:18:33.797626+00:00",
+        "component": "a2a-gateway",
+        "label": "A2A Gateway",
+        "text": "Checked the approval and let the refund request go to Billing agent",
+        "decision": "ALLOW",
+        "reason_code": "authorized",
+        "reason": null,
+        "requested_minor": 10000,
+        "limit_minor": 10000,
+        "currency": "USD",
+        "note": null,
+        "checks_passed": [
+          "signatures and expiry",
+          "request chain",
+          "authorized agents",
+          "action",
+          "service",
+          "payment",
+          "customer",
+          "currency",
+          "reason",
+          "currency policy",
+          "approved amount",
+          "amount policy"
+        ],
+        "signature": "verified"
+      },
+      {
+        "event_id": "evt_056a2f6ddc6c4a689c3f4eaed8855c18",
+        "time": "2026-12-22T14:18:33.800647+00:00",
+        "component": "billing-agent",
+        "label": "Billing agent",
+        "text": "Received the request",
+        "decision": null,
+        "reason_code": null,
+        "reason": null,
+        "requested_minor": null,
+        "limit_minor": null,
+        "currency": null,
+        "note": null,
+        "checks_passed": [],
+        "signature": null
+      },
+      {
+        "event_id": "evt_a20e4a03638e48f182884bbe44d39824",
+        "time": "2026-12-22T14:18:33.811164+00:00",
+        "component": "billing-agent",
+        "label": "Billing agent",
+        "text": "Agent reported \"refunded\" (a claim, not evidence)",
+        "decision": null,
+        "reason_code": null,
+        "reason": null,
+        "requested_minor": null,
+        "limit_minor": null,
+        "currency": null,
+        "note": null,
+        "checks_passed": [],
+        "signature": null
+      }
+    ]
+  },
+  "events": [
+    {
+      "trace_id": "2fee2a0469a85abc91139fbd3c642f9b",
+      "component": "a2a-gateway",
+      "event": "call.allowed",
+      "time": "2026-12-22T14:18:33.360584+00:00",
+      "event_id": "evt_0d8d24c195bc4f99910b357fbc7e288b",
+      "decision": "ALLOW",
+      "actor": "refund-desk",
+      "target": "reporting-agent",
+      "chain_root": "06199323de4e4b4f8dce870eba1735c4",
+      "outcome": "ok",
+      "schema": "a2agw.trace-event/1"
+    },
+    {
+      "trace_id": "2fee2a0469a85abc91139fbd3c642f9b",
+      "component": "reporting-agent",
+      "event": "agent.reached",
+      "time": "2026-12-22T14:18:33.369175+00:00",
+      "event_id": "evt_f4b75cc6704a4ed89f8e2cfb551a07a7",
+      "chain_root": "06199323de4e4b4f8dce870eba1735c4",
+      "schema": "a2agw.trace-event/1"
+    },
+    {
+      "trace_id": "2fee2a0469a85abc91139fbd3c642f9b",
+      "component": "approval-issuer",
+      "event": "approval.issued",
+      "time": "2026-12-22T14:18:33.373797+00:00",
+      "event_id": "evt_85d76fee858141e8a0e38b2c976467fc",
+      "actor": "alex.finance",
+      "target": "reporting-agent",
+      "chain_root": "06199323de4e4b4f8dce870eba1735c4",
+      "approval_id": "apr_356173c200584b33b7c5779a5c70419f",
+      "payment_id": "PAY-1001",
+      "limit_minor": 10000,
+      "currency": "USD",
+      "schema": "a2agw.trace-event/1"
+    },
+    {
+      "trace_id": "2fee2a0469a85abc91139fbd3c642f9b",
+      "component": "reporting-agent",
+      "event": "agent.requested",
+      "time": "2026-12-22T14:18:33.384616+00:00",
+      "event_id": "evt_a8bf67f82aa14a59abdab8f2c33afaa9",
+      "target": "billing-agent",
+      "chain_root": "06199323de4e4b4f8dce870eba1735c4",
+      "approval_id": "apr_356173c200584b33b7c5779a5c70419f",
+      "operation_id": "op_42f4519c548a47a8964a4102c684ef0c",
+      "payment_id": "PAY-1001",
+      "requested_minor": 10000,
+      "currency": "USD",
+      "schema": "a2agw.trace-event/1"
+    },
+    {
+      "trace_id": "2fee2a0469a85abc91139fbd3c642f9b",
+      "component": "a2a-gateway",
+      "event": "call.allowed",
+      "time": "2026-12-22T14:18:33.797626+00:00",
+      "event_id": "evt_354dd1a8cc9b44c5ad8a916f0a9bdf14",
+      "decision": "ALLOW",
+      "reason_code": "authorized",
+      "actor": "reporting-agent",
+      "target": "billing-agent",
+      "chain_root": "06199323de4e4b4f8dce870eba1735c4",
+      "approval_id": "apr_356173c200584b33b7c5779a5c70419f",
+      "grant_ref": "c325dccd353f338425aed0a022518d115e7b214dce43eaf631f2371a42066f43",
+      "operation_id": "op_42f4519c548a47a8964a4102c684ef0c",
+      "payment_id": "PAY-1001",
+      "requested_minor": 10000,
+      "limit_minor": 10000,
+      "currency": "USD",
+      "outcome": "ok",
+      "record": {
+        "iss": "a2a-gateway",
+        "kid": "c51a6e382a208359",
+        "payload": {
+          "approval_id": "apr_356173c200584b33b7c5779a5c70419f",
+          "approval_ref": "00d872ae009e3fa8e6d09fd5d3f5aa3ba35d1b35911bc542f0b91af1fca739e6",
+          "approved_currency": "USD",
+          "approved_minor": 10000,
+          "caller": "reporting-agent",
+          "chain_root": "06199323de4e4b4f8dce870eba1735c4",
+          "checks_passed": [
+            "signatures and expiry",
+            "request chain",
+            "authorized agents",
+            "action",
+            "service",
+            "payment",
+            "customer",
+            "currency",
+            "reason",
+            "currency policy",
+            "approved amount",
+            "amount policy"
+          ],
+          "currency": "USD",
+          "decision": "ALLOW",
+          "decision_id": "dec_105592f9253645dca6acd1ac15cf9314",
+          "enforcement_point": "a2a-gateway",
+          "exp": 1797950013,
+          "grant_ref": "c325dccd353f338425aed0a022518d115e7b214dce43eaf631f2371a42066f43",
+          "iat": 1797949113,
+          "limit_minor": 10000,
+          "operation_digest": "21ed81ed677e0ae8e22b34714559a0d81dd7fba15b130115f2a77de82d827d26",
+          "operation_id": "op_42f4519c548a47a8964a4102c684ef0c",
+          "payment_id": "PAY-1001",
+          "reason_code": "authorized",
+          "requested_minor": 10000,
+          "target": "billing-agent",
+          "trace_id": "2fee2a0469a85abc91139fbd3c642f9b"
+        },
+        "sig": "BRPQa6atghGDs7jt7hb3RKjzhjydeOFZ8hQvWKCA9ZNbtOye1o6zCUvJgxS3nsCpMiArm4xQAD8jVbj6v2KeDg",
+        "type": "a2agw.decision/1"
+      },
+      "schema": "a2agw.trace-event/1"
+    },
+    {
+      "trace_id": "2fee2a0469a85abc91139fbd3c642f9b",
+      "component": "billing-agent",
+      "event": "agent.reached",
+      "time": "2026-12-22T14:18:33.800647+00:00",
+      "event_id": "evt_056a2f6ddc6c4a689c3f4eaed8855c18",
+      "schema": "a2agw.trace-event/1"
+    },
+    {
+      "trace_id": "2fee2a0469a85abc91139fbd3c642f9b",
+      "component": "billing-agent",
+      "event": "agent.claimed",
+      "time": "2026-12-22T14:18:33.811164+00:00",
+      "event_id": "evt_a20e4a03638e48f182884bbe44d39824",
+      "outcome": "refunded",
+      "schema": "a2agw.trace-event/1"
+    }
+  ]
+}

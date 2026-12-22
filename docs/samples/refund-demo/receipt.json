@@ -1,0 +1,36 @@
+{
+  "iss": "mock-billing",
+  "kid": "f44ce0602bbd3438",
+  "payload": {
+    "approval_id": "apr_be1abbac5fb445359a4f36acf4079892",
+    "approval_ref": "62b28438ede34381c33f2eb8a95c91f57b74703462142d9d5d5a86fc6d35e049",
+    "approved_minor": 10000,
+    "currency": "USD",
+    "decision_id": "dec_5f06ca42753940cc9cddc113601dca10",
+    "evidence_ref": "CASE-501",
+    "grant_ref": "c87fe8f988478a4c52859e08d072d17399a03a7d0b9bb0e69c8d2e876c75bfbc",
+    "issued_at": "2026-12-22T14:18:07.452870+00:00",
+    "ledger_entry": {
+      "amount_minor": 10000,
+      "approval_id": "apr_be1abbac5fb445359a4f36acf4079892",
+      "currency": "USD",
+      "entry_id": "led_a291a2aaf243490fb391fed38c8bf16c",
+      "kind": "refund",
+      "operation_id": "op_3b0eb8cb12714fc7b3e77132bb223fbf",
+      "payment_id": "PAY-1001",
+      "recorded_at": "2026-12-22T14:18:07.436937+00:00"
+    },
+    "limit_minor": 10000,
+    "operation_digest": "218fbc049f643349c2c07e3c17b4c92082c2412ec55a57411566358f56a45391",
+    "operation_id": "op_3b0eb8cb12714fc7b3e77132bb223fbf",
+    "outcome": "executed",
+    "payee_ref": "payee_3e22c4075aa24824",
+    "payment_id": "PAY-1001",
+    "reason_code": "refund_executed",
+    "receipt_id": "rcp_c57b383b41c3411786dda50978f5ab4e",
+    "requested_minor": 10000,
+    "trace_id": "e3dccce9b619aecf8d878e58d84f4041"
+  },
+  "sig": "bD2pb2v00LZysuyZQgMeq7i1oNYz01-pyQinctdD5SehCrX4-oKT62VS2O255Dst3ztztiC3GkcT2sw0bQYPAQ",
+  "type": "a2agw.receipt/1"
+}
