@@ -34,6 +34,8 @@ class AuditEvent:
     user_id: str | None = None
     alias: str | None = None
     method: str | None = None
+    binding: str | None = None
+    """Protocol binding the caller used: ``JSONRPC`` or ``HTTP+JSON`` (PROTO-006)."""
     inbound_version: str | None = None
     outbound_version: str | None = None
     task_id: str | None = None

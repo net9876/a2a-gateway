@@ -6,7 +6,7 @@ Behaviour, by the first word of the user's text:
 * anything else → one artifact echoing the text, then completed
 
 ``--legacy`` advertises only an A2A 0.3 JSON-RPC interface, to exercise the gateway's
-1.0 → 0.3 path. The agent records the ``Authorization`` header it receives so tests can check
+1.0 → 0.3 path. ``--http-json`` serves only the HTTP+JSON binding of A2A 1.0. The agent records the ``Authorization`` header it receives so tests can check
 the gateway never forwards the caller's token (IDN-003).
 """
 
@@ -20,6 +20,7 @@ from a2a.server.events.event_queue import EventQueue
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes.agent_card_routes import create_agent_card_routes
 from a2a.server.routes.jsonrpc_routes import create_jsonrpc_routes
+from a2a.server.routes.rest_routes import create_rest_routes
 from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill, Role, TaskState
 from starlette.applications import Starlette
@@ -61,15 +62,15 @@ class EchoExecutor(AgentExecutor):
         await updater.cancel()
 
 
-def make_card(url: str, *, legacy: bool = False) -> AgentCard:
-    versions = ["0.3"] if legacy else ["1.0", "0.3"]
+def make_card(url: str, *, legacy: bool = False, http_json: bool = False) -> AgentCard:
+    versions = ["0.3"] if legacy else ["1.0"] if http_json else ["1.0", "0.3"]
+    binding = "HTTP+JSON" if http_json else "JSONRPC"
     return AgentCard(
-        name="Echo agent" + (" (0.3)" if legacy else ""),
+        name="Echo agent" + (" (0.3)" if legacy else " (HTTP+JSON)" if http_json else ""),
         description="Echoes text. Test fixture for the A2A Gateway.",
         version="1.0.0",
         supported_interfaces=[
-            AgentInterface(url=url, protocol_binding="JSONRPC", protocol_version=v)
-            for v in versions
+            AgentInterface(url=url, protocol_binding=binding, protocol_version=v) for v in versions
         ],
         capabilities=AgentCapabilities(streaming=True),
         default_input_modes=["text/plain"],
@@ -97,16 +98,17 @@ class HeaderRecorder:
         await self.app(scope, receive, send)
 
 
-def create_agent_app(url: str, *, legacy: bool = False) -> HeaderRecorder:
-    card = make_card(url, legacy=legacy)
+def create_agent_app(url: str, *, legacy: bool = False, http_json: bool = False) -> HeaderRecorder:
+    card = make_card(url, legacy=legacy, http_json=http_json)
     handler = DefaultRequestHandler(
         agent_executor=EchoExecutor(), task_store=InMemoryTaskStore(), agent_card=card
     )
-    routes = [
-        *create_agent_card_routes(card),
-        *create_jsonrpc_routes(handler, rpc_url="/", enable_v0_3_compat=True),
-    ]
-    return HeaderRecorder(Starlette(routes=routes))
+    calls = (
+        create_rest_routes(handler)
+        if http_json
+        else create_jsonrpc_routes(handler, rpc_url="/", enable_v0_3_compat=True)
+    )
+    return HeaderRecorder(Starlette(routes=[*create_agent_card_routes(card), *calls]))
 
 
 def main() -> None:
@@ -115,13 +117,16 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--host", default="127.0.0.1")
     parser.add_argument("--port", type=int, default=9101)
-    parser.add_argument("--legacy", action="store_true", help="advertise only A2A 0.3")
+    only = parser.add_mutually_exclusive_group()
+    only.add_argument("--legacy", action="store_true", help="advertise only A2A 0.3")
+    only.add_argument("--http-json", action="store_true", help="serve only HTTP+JSON (1.0)")
     parser.add_argument(
         "--url", default=None, help="URL the card advertises (default http://127.0.0.1:<port>/)"
     )
     args = parser.parse_args()
     url = args.url or f"http://127.0.0.1:{args.port}/"
-    uvicorn.run(create_agent_app(url, legacy=args.legacy), host=args.host, port=args.port)
+    app = create_agent_app(url, legacy=args.legacy, http_json=args.http_json)
+    uvicorn.run(app, host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

@@ -131,9 +131,13 @@ async def test_gateway_card_hides_downstream(harness: Any) -> None:
         resp = await h.gw.get(f"/agents/{alias}/.well-known/agent-card.json", headers=h.headers())
         card = resp.json()
         assert "test/" not in resp.text.replace("gw.test", "")  # no echo.test / legacy.test
-        assert [(i["url"], i["protocolVersion"]) for i in card["supportedInterfaces"]] == [
-            (f"{GATEWAY}/agents/{alias}", "1.0"),
-            (f"{GATEWAY}/agents/{alias}", "0.3"),
+        assert [
+            (i["url"], i["protocolBinding"], i["protocolVersion"])
+            for i in card["supportedInterfaces"]
+        ] == [
+            (f"{GATEWAY}/agents/{alias}", "JSONRPC", "1.0"),
+            (f"{GATEWAY}/agents/{alias}", "JSONRPC", "0.3"),
+            (f"{GATEWAY}/agents/{alias}", "HTTP+JSON", "1.0"),
         ]
         assert card["url"] == f"{GATEWAY}/agents/{alias}"  # 0.3 field for 0.3 clients
         assert list(card["securitySchemes"]) == ["gatewayBearer"]

@@ -72,6 +72,16 @@ Owner decisions 2026-12-15: share MCP Gateway's lab platform; echo fixtures firs
 
 Interop matrix against other A2A implementations (a2a-go / a2a-js samples), HTTP+JSON binding (PROTO-006), card signature verification (REG-008), DLP (SEC-005), load test (NFR-PERF-001).
 
+Small stacked PRs, in this order (plan of 2026-12-22):
+
+| PR | Scope | Requirements |
+| --- | --- | --- |
+| M5a | HTTP+JSON binding of A2A 1.0 for callers and for agents without JSON-RPC (ADR 0010) | PROTO-006 |
+| M5b | Card signatures checked against keys pinned in the manifest | REG-008 |
+| M5c | DLP on message parts: secrets and card numbers, port of MCP Gateway's rules | SEC-005 |
+| M5d | Interop matrix with the JavaScript and Go SDKs, as callers and as agents | PROTO-001, PROTO-002, PROTO-006 |
+| M5e | Load test script and local results; the lab run needs the owner's approval | NFR-PERF-001 |
+
 ## 3. Reuse from MCP Gateway
 
 | MCP Gateway | Reuse here |

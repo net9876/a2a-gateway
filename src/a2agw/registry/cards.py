@@ -52,29 +52,37 @@ def card_pin(card_json: dict[str, Any]) -> str:
 
 
 def downstream_card(card: AgentCard, endpoint: str) -> tuple[AgentCard, str]:
-    """Card the gateway's client uses: one JSON-RPC interface at the manifest endpoint.
+    """Card the gateway's client uses: one interface at the manifest endpoint.
 
-    The version is 1.0 if the agent offers it, else 0.3 (PROTO-002). Interface URLs from the
-    card are ignored; only the manifest endpoint is called (SEC-002).
+    JSON-RPC 1.0 if the agent offers it, else JSON-RPC 0.3 (PROTO-002), else HTTP+JSON 1.0
+    (PROTO-006). Interface URLs from the card are ignored; only the manifest endpoint is
+    called (SEC-002).
     """
     versions = {
         (i.protocol_version or PROTOCOL_VERSION_0_3)
         for i in card.supported_interfaces
         if i.protocol_binding == TransportProtocol.JSONRPC.value
     }
+    binding = TransportProtocol.JSONRPC
     if PROTOCOL_VERSION_1_0 in versions or "1.0.0" in versions:
         version = PROTOCOL_VERSION_1_0
     elif any(v.startswith("0.3") for v in versions):
         version = PROTOCOL_VERSION_0_3
+    elif any(
+        i.protocol_binding == TransportProtocol.HTTP_JSON.value
+        and i.protocol_version in (PROTOCOL_VERSION_1_0, "1.0.0")
+        for i in card.supported_interfaces
+    ):
+        binding, version = TransportProtocol.HTTP_JSON, PROTOCOL_VERSION_1_0
     else:
-        raise CardError("agent offers no JSON-RPC interface in version 1.0 or 0.3")
+        raise CardError("agent offers no JSON-RPC (1.0, 0.3) or HTTP+JSON (1.0) interface")
     out = AgentCard()
     out.CopyFrom(card)
     del out.supported_interfaces[:]
     out.supported_interfaces.append(
         AgentInterface(
             url=endpoint,
-            protocol_binding=TransportProtocol.JSONRPC.value,
+            protocol_binding=binding.value,
             protocol_version=version,
         )
     )
@@ -86,11 +94,15 @@ def gateway_card(card: AgentCard, gateway_url: str) -> AgentCard:
     out = AgentCard()
     out.CopyFrom(card)
     del out.supported_interfaces[:]
-    for version in (PROTOCOL_VERSION_1_0, PROTOCOL_VERSION_0_3):
+    for binding, version in (
+        (TransportProtocol.JSONRPC, PROTOCOL_VERSION_1_0),
+        (TransportProtocol.JSONRPC, PROTOCOL_VERSION_0_3),
+        (TransportProtocol.HTTP_JSON, PROTOCOL_VERSION_1_0),
+    ):
         out.supported_interfaces.append(
             AgentInterface(
                 url=gateway_url,
-                protocol_binding=TransportProtocol.JSONRPC.value,
+                protocol_binding=binding.value,
                 protocol_version=version,
             )
         )
