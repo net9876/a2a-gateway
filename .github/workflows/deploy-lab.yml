@@ -58,7 +58,9 @@ jobs:
           for img in a2agw:docker/Dockerfile a2agw-echo:docker/echo-agent.Dockerfile \
                      a2agw-payment-hold:docker/payment-hold.Dockerfile; do
             repo="${img%%:*}"
-            docker buildx build --load -t "$SERVER/$repo:$TAG" -f "${img#*:}" .
+            # Only the gateway image uses the release (ADR 0008).
+            args=(); [ "$repo" != a2agw ] || args=(--build-arg "REGISTRY_RELEASE=$(git log -1 --format=%ct)")
+            docker buildx build --load "${args[@]}" -t "$SERVER/$repo:$TAG" -f "${img#*:}" .
             ./scripts/image-smoke.sh "$SERVER/$repo:$TAG" "$repo"
           done
       - name: trivy a2agw (HIGH/CRITICAL)
@@ -113,6 +115,15 @@ jobs:
             case "$app" in a2agw-gateway) want="$a2agw";; a2agw-payment-hold) want="$a2agw_payment_hold";; *) want="$a2agw_echo";; esac
             test "$running" = "$want" || { echo "$app runs $running, want $want"; exit 1; }
           done
+          # Until the switch the old revision answers: wait for the new one to be the only one.
+          switched=""
+          for _ in $(seq 1 30); do
+            read -r latest ready <<< "$(az containerapp show -g "$RG" -n a2agw-gateway --query '[properties.latestRevisionName, properties.latestReadyRevisionName]' -o tsv | tr '\n' ' ')"
+            active="$(az containerapp revision list -g "$RG" -n a2agw-gateway --query '[?properties.active].name' -o tsv)"
+            if [ "$latest" = "$ready" ] && [ "$active" = "$latest" ]; then switched=1; break; fi
+            sleep 10
+          done
+          test -n "$switched" || { echo "revision $latest did not take over (ready: $ready)"; exit 1; }
           fqdn="$(az containerapp show -g "$RG" -n a2agw-gateway --query properties.configuration.ingress.fqdn -o tsv)"
           for _ in $(seq 1 30); do
             curl -fsS "https://$fqdn/readyz" | grep -q '"ready"' && break

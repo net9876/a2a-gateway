@@ -50,6 +50,7 @@ class AdminDeps:
     sessions: async_sessionmaker[AsyncSession]
     sync: RegistrySync
     registry_dir: Path
+    registry_release: int = 0
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -164,12 +165,21 @@ def admin_routes(deps: AdminDeps) -> list[Route]:
         dry_run = bool((await _body(request)).get("dry_run", False))
         async with deps.sessions() as s:
             async with s.begin():
-                result = await store.apply_all(s, deps.registry_dir, actor=actor(p), lock=True)
+                result = await store.apply_all(
+                    s,
+                    deps.registry_dir,
+                    actor=actor(p),
+                    lock=True,
+                    release=deps.registry_release,
+                )
                 if dry_run:
                     await s.rollback()
         if not dry_run and result.changed:
             await deps.sync.refresh()
-        return JSONResponse({"dry_run": dry_run, "changes": result.changes})
+        out: dict[str, Any] = {"dry_run": dry_run, "changes": result.changes}
+        if result.skipped:
+            out["skipped"] = result.skipped
+        return JSONResponse(out)
 
     async def list_changes(request: Request, _: Principal) -> Response:
         raw = request.query_params.get("limit", "50")

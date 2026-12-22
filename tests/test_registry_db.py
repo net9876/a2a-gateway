@@ -75,9 +75,11 @@ async def db_harness(
 # --- apply ------------------------------------------------------------------------------
 
 
-async def _apply(engine: AsyncEngine, root: Path, actor: str = "test") -> store.ApplyResult:
+async def _apply(
+    engine: AsyncEngine, root: Path, actor: str = "test", release: int | None = None
+) -> store.ApplyResult:
     async with transaction(sessionmaker(engine)) as s:
-        return await store.apply_all(s, root, actor=actor)
+        return await store.apply_all(s, root, actor=actor, release=release)
 
 
 async def _rows(engine: AsyncEngine, model: Any) -> list[Any]:
@@ -178,6 +180,66 @@ async def test_removed_manifests_retire_agents_and_delete_callers(
     assert snap.registry.agents["legacy"].state == "retired"
     assert "caller-c" not in snap.registry.callers
     assert (await _apply(sql_engine, registry_dir)).changes == []
+
+
+async def test_agent_retired_by_absence_comes_back_with_its_manifest(
+    sql_engine: AsyncEngine, registry_dir: Path
+) -> None:
+    await _apply(sql_engine, registry_dir)
+    manifest = registry_dir / "agents" / "legacy.yaml"
+    content = manifest.read_text(encoding="utf-8")
+    manifest.unlink()
+    await _apply(sql_engine, registry_dir)
+
+    manifest.write_text(content, encoding="utf-8")
+    result = await _apply(sql_engine, registry_dir, actor="cli:owner")
+    assert result.changes == ["agent legacy: restored (approved)"]
+    last = (await _rows(sql_engine, m.AdminAudit))[-1]
+    assert (last.action, last.target, last.actor) == ("agent.restore", "legacy", "cli:owner")
+    assert (last.before["state"], last.after["state"]) == ("retired", "approved")
+
+    _edit(manifest, state="retired")  # said in the manifest: final, also after a restore
+    await _apply(sql_engine, registry_dir)
+    _edit(manifest, state="approved")
+    with pytest.raises(store.ApplyError, match="retired -> approved is not allowed"):
+        await _apply(sql_engine, registry_dir)
+
+
+async def test_older_release_changes_nothing(sql_engine: AsyncEngine, registry_dir: Path) -> None:
+    """The rollout of 2026-12-19: the old revision woke up and retired the new agent."""
+    await _apply(sql_engine, registry_dir, release=200)
+    gen = await _generation(sql_engine)
+    audit_rows = len(await _rows(sql_engine, m.AdminAudit))
+
+    manifest = registry_dir / "agents" / "legacy.yaml"
+    content = manifest.read_text(encoding="utf-8")
+    manifest.unlink()  # the old image does not know this agent
+    for old in (100, 0):  # 0: an image without a stamp
+        result = await _apply(sql_engine, registry_dir, release=old)
+        assert result.changes == []
+        assert result.skipped and "older than 200" in result.skipped
+    assert await _generation(sql_engine) == gen
+    assert len(await _rows(sql_engine, m.AdminAudit)) == audit_rows
+
+    manifest.write_text(content, encoding="utf-8")
+    assert (await _apply(sql_engine, registry_dir, release=200)).changes == []  # a restart
+    manifest.unlink()
+    result = await _apply(sql_engine, registry_dir, release=300)
+    assert result.changes == ["agent legacy: retired (manifest removed)"]
+
+
+async def test_old_revision_waking_up_serves_the_newer_registry(
+    db_harness: Callable[..., Any], tmp_path: Path
+) -> None:
+    async with running(await db_harness(settings_extra={"registry_release": 200})) as new:
+        assert await _send(new, alias="legacy") == 200
+    old = await db_harness(settings_extra={"registry_release": 100})
+    (tmp_path / "registry" / "agents" / "legacy.yaml").unlink()
+    async with running(old):
+        assert await _send(old, alias="legacy") == 200
+        resp = await old.gw.post("/admin/v1/manifests/apply", json={}, headers=admin_headers(old))
+        assert resp.json()["changes"] == []
+        assert "older than 200" in resp.json()["skipped"]
 
 
 async def test_kill_switch_is_audited_and_applied_on_load(

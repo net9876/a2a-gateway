@@ -42,6 +42,9 @@ class Settings(BaseSettings):
     """Run the Alembic migrations at start-up (the Azure lab; elsewhere ``a2agw db upgrade``)."""
     registry_apply_on_start: bool = True
     """Apply ``registry_dir`` to the database at start-up (a merged PR is the approval)."""
+    registry_release: int = Field(default=0, ge=0)
+    """Order of the registry in this image: the commit time, set by the image build. A lower
+    release than the database has seen is not applied (ADR 0008)."""
     registry_refresh_seconds: float = Field(default=10.0, gt=0)
     # Audit hash chain (AUD-002); needs database_url.
     audit_chain: bool = True

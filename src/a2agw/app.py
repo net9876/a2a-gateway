@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 
@@ -41,6 +42,8 @@ from a2agw.store.registry import Snapshot, apply_all
 from a2agw.store.sync import RegistrySync
 from a2agw.tasks.ownership import InMemoryOwnershipStore, OwnershipStore
 from a2agw.tasks.sql import SqlOwnershipStore
+
+logger = logging.getLogger(__name__)
 
 
 def build_verifier(
@@ -179,7 +182,11 @@ def create_app(
         sync = RegistrySync(sessions, on_change)
         routes += admin_routes(
             AdminDeps(
-                gateway=gateway, sessions=sessions, sync=sync, registry_dir=settings.registry_dir
+                gateway=gateway,
+                sessions=sessions,
+                sync=sync,
+                registry_dir=settings.registry_dir,
+                registry_release=settings.registry_release,
             )
         )
 
@@ -191,9 +198,15 @@ def create_app(
         if sync is not None and engine is not None:
             if settings.registry_apply_on_start:
                 async with transaction(sessionmaker(engine)) as session:
-                    await apply_all(
-                        session, settings.registry_dir, actor="system:startup", lock=True
+                    applied = await apply_all(
+                        session,
+                        settings.registry_dir,
+                        actor="system:startup",
+                        lock=True,
+                        release=settings.registry_release,
                     )
+                if applied.skipped:
+                    logger.warning("registry not applied at start-up: %s", applied.skipped)
             await sync.refresh(force=True)
         else:
             await gateway.reload_policy_data()

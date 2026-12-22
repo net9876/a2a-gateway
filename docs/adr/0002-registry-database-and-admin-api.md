@@ -14,7 +14,7 @@ does not say who approves or what the admin interface looks like. The gateway ha
    in Git. `a2agw manifest apply` (or the admin API, or start-up) makes the database match them:
    one transaction, idempotent, state transitions checked (`pending → approved`,
    `approved → pending | suspended | retired`, `suspended → approved | retired`; `retired`
-   is final). An agent new to the database may start in any state, so a rebuild from Git
+   is final, except after a missing manifest: ADR 0008). An agent new to the database may start in any state, so a rebuild from Git
    works. A removed agent manifest retires the agent; a removed caller is deleted. A new
    card pin is approved the same way: `a2agw pin <alias>` prints it, the owner commits it.
 2. **Every change is recorded** in `admin_audit` with actor, action, target, before and

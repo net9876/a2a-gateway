@@ -123,12 +123,14 @@ class AdminAudit(Base):
 
 
 class RegistryState(Base):
-    """Single row (id 1). ``generation`` increases with every change; replicas poll it."""
+    """Single row (id 1). ``generation`` increases with every change; replicas poll it.
+    ``release`` is the newest registry release applied at start-up (ADR 0008)."""
 
     __tablename__ = "registry_state"
 
     id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=False)
     generation: Mapped[int] = mapped_column(BigInteger().with_variant(Integer(), "sqlite"))
+    release: Mapped[int] = mapped_column(BigInteger(), default=0, server_default="0")
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
 
 
