@@ -79,7 +79,7 @@ Small stacked PRs, in this order (plan of 2026-12-22):
 | M5a | HTTP+JSON binding of A2A 1.0 for callers and for agents without JSON-RPC (ADR 0010) | PROTO-006 |
 | M5b | Card signatures checked against keys pinned in the manifest | REG-008 |
 | M5c | DLP on message parts: secrets and card numbers, port of MCP Gateway's rules | SEC-005 |
-| M5d | Interop matrix with the JavaScript and Go SDKs, as callers and as agents | PROTO-001, PROTO-002, PROTO-006 |
+| M5d | Interop matrix with the JavaScript and Go SDKs, as callers and as agents (`tests/interop`, CI job `interop`) | PROTO-001, PROTO-002, PROTO-006 |
 | M5e | Load test script and local results; the lab run needs the owner's approval | NFR-PERF-001 |
 
 ## 3. Reuse from MCP Gateway
