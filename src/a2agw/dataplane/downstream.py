@@ -1,6 +1,7 @@
 """Resolved agents: pinned card plus a2a-sdk clients bound to the manifest endpoint.
 
-``Catalog.resolve`` fetches the downstream card, checks the pin (REG-003) and builds two
+``Catalog.resolve`` fetches the downstream card, checks the pin (REG-003) and, when the
+manifest names keys, the card signature (REG-008), and builds two
 clients per agent (non-streaming and streaming) over one ``httpx.AsyncClient`` that carries
 only the agent's own credential (IDN-003). Cards are re-fetched and re-checked after
 ``card_ttl_seconds``; a changed card makes the agent unavailable until it is re-pinned.
@@ -24,6 +25,7 @@ from a2a.utils.constants import TransportProtocol
 from a2agw.audit.events import AuditEvent, AuditSink
 from a2agw.registry.cards import CardError, card_pin, downstream_card, gateway_card
 from a2agw.registry.manifests import AgentManifest, ManifestError, Registry
+from a2agw.registry.signatures import SignatureRejected, verify_card
 
 log = logging.getLogger(__name__)
 
@@ -149,12 +151,31 @@ class Catalog:
             )
             return self._fail(alias, "pin_mismatch", now, http)
 
+        try:
+            card = parse_agent_card(dict(card_json))
+        except Exception:
+            log.warning("card for %s is not usable", alias, exc_info=True)
+            return self._fail(alias, "card_invalid", now, http)
+        # Checked on every fetch: the pin leaves ``signatures`` out, so it does not see a
+        # signature that was removed or replaced (REG-008).
+        try:
+            verify_card(card, manifest.card_keys)
+        except SignatureRejected as e:
+            self._audit(
+                AuditEvent(
+                    event="registry.signature_rejected",
+                    decision="deny",
+                    reason=e.code,
+                    alias=alias,
+                )
+            )
+            return self._fail(alias, e.code, now, http)
+
         if current is not None and current.pin == pin:
             current.checked_at = now
             return current
 
         try:
-            card = parse_agent_card(dict(card_json))
             client_card, version = downstream_card(card, manifest.endpoint)
         except Exception:
             log.warning("card for %s is not usable", alias, exc_info=True)

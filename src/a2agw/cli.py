@@ -10,10 +10,12 @@ import sys
 from datetime import UTC, datetime
 
 import httpx
+from a2a.client.card_resolver import parse_agent_card
 
 from a2agw.config import Settings
 from a2agw.registry.cards import card_pin
 from a2agw.registry.manifests import ManifestError, load_registry
+from a2agw.registry.signatures import SignatureRejected, verify_card
 
 
 def _serve(args: argparse.Namespace) -> int:
@@ -45,7 +47,15 @@ async def _pin(alias: str) -> int:
     async with httpx.AsyncClient(timeout=10, follow_redirects=False) as client:
         resp = await client.get(agent.card_url)
         resp.raise_for_status()
-        pin = card_pin(resp.json())
+        card_json = resp.json()
+    pin = card_pin(card_json)
+    if agent.card_keys:  # REG-008: never offer a pin for a card its owner did not sign
+        try:
+            kid = verify_card(parse_agent_card(dict(card_json)), agent.card_keys)
+        except SignatureRejected as e:
+            print(f"{alias}: {e.code}: do not approve this card", file=sys.stderr)
+            return 1
+        print(f"{alias}: signature valid (kid {kid})")
     status = (
         "unchanged"
         if pin == agent.card_sha256

@@ -6,6 +6,7 @@ holds its client ID (``client_id_env``), so the repository stays publish-safe (N
 
 from __future__ import annotations
 
+import json
 import os
 from dataclasses import dataclass, field, replace
 from pathlib import Path
@@ -14,6 +15,8 @@ from urllib.parse import urlsplit
 
 import jsonschema
 import yaml
+
+from a2agw.registry.signatures import CardKey, CardKeyError
 
 AgentState = Literal["pending", "approved", "suspended", "retired"]
 
@@ -51,6 +54,25 @@ AGENT_SCHEMA: dict[str, Any] = {
                     },
                 },
             ]
+        },
+        # Public keys (JWK) the agent's owner signs the card with (REG-008). Listing any makes
+        # a valid signature required. Private and symmetric keys do not fit this schema.
+        "card_keys": {
+            "type": "array",
+            "minItems": 1,
+            "maxItems": 5,
+            "items": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["kty", "kid"],
+                "properties": {
+                    "kty": {"enum": ["EC", "OKP", "RSA"]},
+                    "kid": {"type": "string", "minLength": 1},
+                    "alg": {"type": "string"},
+                    "use": {"const": "sig"},
+                    **{name: {"type": "string"} for name in ("crv", "x", "y", "n", "e")},
+                },
+            },
         },
         # Calls need a signed human approval and a grant for this agent (GRT-002, ADR 0009).
         "protected": {
@@ -127,6 +149,8 @@ class AgentManifest:
     allowed_roles: frozenset[str]
     credential: Credential
     protected: Protected | None = None
+    card_keys: tuple[CardKey, ...] = ()
+    """Keys the card must be signed with, one valid signature at least; empty: not checked."""
 
     @property
     def egress_host(self) -> str:
@@ -205,6 +229,12 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
         raise ManifestError(f"{source}: card_url and endpoint must use the same host (SEC-003)")
     cred = cast(dict[str, str], data.get("credential") or {"type": "none"})
     rule = cast(dict[str, Any] | None, data.get("protected"))
+    try:
+        card_keys = tuple(CardKey.parse(json.dumps(k)) for k in data.get("card_keys", []))
+    except CardKeyError as e:
+        raise ManifestError(f"{source}: card_keys: {e}") from None
+    if len({k.kid for k in card_keys}) != len(card_keys):
+        raise ManifestError(f"{source}: card_keys: every kid must be different")
     return AgentManifest(
         alias=data["alias"],
         name=data["name"],
@@ -224,6 +254,7 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
         )
         if rule is not None
         else None,
+        card_keys=card_keys,
     )
 
 
