@@ -112,7 +112,8 @@ def _pan_spans(text: str) -> list[tuple[int, int]]:
         ends: dict[int, int] = {}
         for g in _GROUP.finditer(text, run.start(), run.end()):
             begins.append((len(digits), g.start()))
-            digits += g.group()
+            group = g.group()  # \d also matches other scripts' digits: read them as 0-9
+            digits += group if group.isascii() else "".join(str(int(ch)) for ch in group)
             ends[len(digits)] = g.end()
         if len(digits) < 13:
             continue

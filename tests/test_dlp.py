@@ -127,6 +127,24 @@ def test_every_content_field_is_scanned_and_values_stay_out_of_the_report() -> N
     assert dlp.scan_response(task, redact=False).count == 0
 
 
+def test_digits_of_other_scripts() -> None:
+    """Arabic-Indic and full-width digits are read as digits: no crash, and no way around."""
+
+    def rules(text: str) -> list[str]:
+        request = SendMessageRequest(message=Message(parts=[Part(text=text)]))
+        return dlp.scan_request(request).rules
+
+    assert rules("\u0664" * 16 + ", " + "\u0967 " * 20) == []
+    for zero in (0x0660, 0xFF10):
+        assert rules("".join(chr(zero + int(ch)) for ch in "4111111111111111")) == ["pan"]
+
+
+async def test_long_number_in_other_digits_reaches_the_agent(harness: Any) -> None:
+    h = await harness()
+    body = await h.rpc("echo", "SendMessage", msg_v10("\u0664" * 16))
+    assert "result" in body
+
+
 def test_scan_time_is_linear() -> None:
     """The worst texts found, at 128 KiB: well under a second each. A rule that backtracks
     or a quadratic matcher would take minutes."""
