@@ -167,7 +167,7 @@ Design: ADR 0009. GRT-001 and GRT-002 are in the gateway. The others are shown i
 
 | ID | Requirement | Prio |
 | --- | --- | --- |
-| NFR-PERF-001 | Gateway overhead p95 under 20 ms for a non-streaming call in the lab (excluding the agent). | S |
+| NFR-PERF-001 | Gateway overhead p95 under 20 ms for a non-streaming call in the lab (excluding the agent). Measured locally and in CI, not in the lab: `docs/load-test.md`. | S |
 | NFR-SEC-001 | Images signed (cosign keyless) and deployed by digest, as MCP Gateway. | M (M4) |
 | NFR-PORT-001 | Nothing deployment-specific in `src/`: tenant, audience, hostnames come from configuration. | M |
 | NFR-PUB-001 | The repository is publish-safe at every commit (no secrets, tenant/subscription/object GUIDs, emails, internal hostnames); CI runs gitleaks with a GUID rule. | M |

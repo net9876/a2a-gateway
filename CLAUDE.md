@@ -20,6 +20,7 @@ uv run a2agw suspend agent|caller <name> --reason "…"   # kill switch; reinsta
 uv run a2agw audit export --to ./audit-export && uv run a2agw audit verify-export ./audit-export
 MSYS_NO_PATHCONV=1 docker run --rm -v "$PWD/policies:/p" openpolicyagent/opa:1.23.2 test /p -v   # Rego tests
 A2AGW_TEST_OPA_URL=http://localhost:8181 uv run pytest tests/test_policy.py   # parity with a running OPA
+uv run python scripts/load_test.py   # gateway overhead, about a minute (docs/load-test.md)
 A2AGW_TEST_INTEROP=js,go uv run pytest tests/interop   # other SDKs; set-up in test_interop.py
 A2AGW_TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest tests/test_store.py tests/test_registry_db.py   # SQL tests on PostgreSQL
 ```
