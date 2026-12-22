@@ -58,3 +58,7 @@ gateway's downstream call 180 s (`A2AGW_REQUEST_TIMEOUT_SECONDS`; the default st
 below the 240 s limit of Container Apps ingress. Apps still scale to zero, so the first call
 after an idle period is slow but should finish. The alternative, one replica of each gateway
 always running, costs money while idle and does not remove the agent's and tool servers' starts.
+
+Verified in the lab on 2026-12-22 after the rollout: two calls with every app at zero succeeded in
+179 and 177 seconds; the gateway waited 100 and 106 seconds for the agent. The tightest limit left
+is MCP Gateway's 30 seconds per tool server: its slowest cold steps took 25 to 26.
