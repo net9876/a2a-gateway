@@ -9,7 +9,7 @@ Status: **M4 done, running in an Azure lab** on Container Apps since 2026-12-15,
 - Callers speak **A2A 1.0 or 0.3** over JSON-RPC, or 1.0 over **HTTP+JSON** ([ADR 0010](docs/adr/0010-http-json-binding.md)); agents may offer any of these. Every combination works, streaming included (built on `a2a-sdk` 1.4, ADR 0001).
 - Each approved agent appears at `/agents/<alias>` with a gateway Agent Card; the agent's own address is never shown.
 - Entra ID bearer tokens (app-only callers and users through a registered host); default-deny allow-list; unknown and forbidden agents look identical (404).
-- Agent Cards are **pinned** (SHA-256 of the JCS-canonical card). A changed card makes the agent unavailable until its owner re-pins it.
+- Agent Cards are **pinned** (SHA-256 of the JCS-canonical card). A changed card makes the agent unavailable until its owner re-pins it. A manifest can also name the owner's public keys (`card_keys`); then an unsigned or wrongly signed card is refused, whatever the pin says ([ADR 0011](docs/adr/0011-card-signatures.md)).
 - Callers can only see, continue, cancel or subscribe to **their own** tasks and contexts.
 - The caller's token is never forwarded; each agent gets only its own credential.
 - One JSON audit event per call, without message content or tokens.
