@@ -260,9 +260,6 @@ class RoutingRequestHandler(RequestHandler):
         if isinstance(exc, TaskNotFoundError):
             call.finish(self._audit, "task_not_found", "deny")
             return exc
-        if isinstance(exc, PushNotificationNotSupportedError):
-            call.finish(self._audit, "unsupported", "deny")
-            return exc
         if isinstance(exc, GrantRefused):
             self._annotate(call.event, exc.view)
             call.finish(self._audit, "authorization_denied", "deny")
@@ -275,6 +272,9 @@ class RoutingRequestHandler(RequestHandler):
                 log.exception("downstream call failed")
             call.finish(self._audit, "downstream_unavailable", "error")
             return _downstream_failure()
+        if isinstance(exc, PushNotificationNotSupportedError):
+            call.finish(self._audit, "unsupported", "deny")
+            return exc
         call.finish(self._audit, type(exc).__name__, "error")
         return exc
 
