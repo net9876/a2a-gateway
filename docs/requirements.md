@@ -150,6 +150,19 @@ Priority: **M** must (R1), **S** should (R1 if time allows), **C** could (R2).
 | SEC-004 | Every R1 SEC requirement has a negative test; `tests/test_security.py` fails CI when a due SEC requirement has no test marked `@pytest.mark.req`, or a test marks an ID this document does not define (M2d). | M (M2) |
 | SEC-005 | DLP on message parts (secrets, PAN) reusing MCP Gateway's DLP rules. | C |
 
+### 4.9 Protected operations (GRT, RCP, REV, TRC)
+
+Design: ADR 0009. GRT-001 and GRT-002 are in the gateway. The others are shown in the local refund demo (`examples/refund_demo/`); no real payment system is involved.
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| GRT-001 | A trusted issuer signs a human approval: single-use ID, action, payment, customer, amount limit in minor units, currency, reason, audience, delegate, chain root, issue time and expiry. A delegate may sign a child grant linked to its parent that only lowers the limit or shortens the expiry. | S |
+| GRT-002 | An agent with a `protected` section in its manifest gets a message only with a valid approval and grants for exactly that operation, on the approved delegation chain, within the manifest's own limits. The gateway signs every such decision. Without trusted keys it refuses. Other agents are not affected. | S |
+| GRT-003 | The service that executes the operation verifies approval, grants and the gateway's decision itself, and uses an approval at most once across child grants, retries, parallel requests and replicas. | S |
+| RCP-001 | Only the executing service issues an execution receipt, signed and backed by its ledger, and separate from the decision to allow. An unconfirmed outcome is `unknown` until it is reconciled, and is never repeated. | S |
+| REV-001 | A valid request with incomplete evidence is held without side effects. A signed-in reviewer other than the approver supplies evidence or rejects; everything is verified again before it runs. A hard denial cannot be reviewed. | S |
+| TRC-001 | A read-only viewer shows one trace to an auditor: who asked, who approved, limits, agents really reached, decisions, and the ledger's answer about the money. Missing evidence is shown as unknown. | S |
+
 ## 5. Non-functional requirements
 
 | ID | Requirement | Prio |

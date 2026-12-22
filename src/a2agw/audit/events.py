@@ -45,6 +45,16 @@ class AuditEvent:
     depth: int | None = None
     """Aliases on the delegation path, this call's target included."""
 
+    # Protected calls only (GRT-002): references and amounts, never the grants themselves.
+    approval_id: str | None = None
+    grant_ref: str | None = None
+    operation_id: str | None = None
+    payment_id: str | None = None
+    requested_minor: int | None = None
+    limit_minor: int | None = None
+    currency: str | None = None
+    signed_decision: dict[str, Any] | None = None
+
     outcome: str | None = None
     duration_ms: float | None = None
     time: str = field(default_factory=lambda: datetime.now(UTC).isoformat())

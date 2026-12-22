@@ -52,6 +52,22 @@ AGENT_SCHEMA: dict[str, Any] = {
                 },
             ]
         },
+        # Calls need a signed human approval and a grant for this agent (GRT-002, ADR 0009).
+        "protected": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["action", "audience", "max_amount_minor", "currencies"],
+            "properties": {
+                "action": {"type": "string", "minLength": 1},
+                "audience": {"type": "string", "minLength": 1},
+                "max_amount_minor": {"type": "integer", "minimum": 1},
+                "currencies": {
+                    "type": "array",
+                    "minItems": 1,
+                    "items": {"type": "string", "pattern": "^[A-Z]{3}$"},
+                },
+            },
+        },
     },
 }
 
@@ -88,6 +104,17 @@ class Credential:
 
 
 @dataclass(frozen=True, slots=True)
+class Protected:
+    """Local policy for an agent that acts only on a signed human approval (GRT-002)."""
+
+    action: str
+    audience: str
+    """The service that executes the action and verifies the grants again."""
+    max_amount_minor: int
+    currencies: frozenset[str]
+
+
+@dataclass(frozen=True, slots=True)
 class AgentManifest:
     alias: str
     name: str
@@ -99,6 +126,7 @@ class AgentManifest:
     allowed_callers: frozenset[str]
     allowed_roles: frozenset[str]
     credential: Credential
+    protected: Protected | None = None
 
     @property
     def egress_host(self) -> str:
@@ -176,6 +204,7 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
     if urlsplit(data["card_url"]).netloc != urlsplit(data["endpoint"]).netloc:
         raise ManifestError(f"{source}: card_url and endpoint must use the same host (SEC-003)")
     cred = cast(dict[str, str], data.get("credential") or {"type": "none"})
+    rule = cast(dict[str, Any] | None, data.get("protected"))
     return AgentManifest(
         alias=data["alias"],
         name=data["name"],
@@ -187,6 +216,14 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
         allowed_callers=frozenset(data.get("allowed_callers", [])),
         allowed_roles=frozenset(data.get("allowed_roles", [])),
         credential=Credential(type=cred["type"], env=cred.get("env")),  # type: ignore[arg-type]
+        protected=Protected(
+            action=rule["action"],
+            audience=rule["audience"],
+            max_amount_minor=rule["max_amount_minor"],
+            currencies=frozenset(rule["currencies"]),
+        )
+        if rule is not None
+        else None,
     )
 
 

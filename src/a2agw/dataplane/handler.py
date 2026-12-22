@@ -35,6 +35,7 @@ from a2a.types import (
     InternalError,
     InvalidAgentResponseError,
     InvalidParamsError,
+    InvalidRequestError,
     ListTaskPushNotificationConfigsRequest,
     ListTaskPushNotificationConfigsResponse,
     ListTasksRequest,
@@ -61,6 +62,7 @@ from a2agw.audit.events import AuditEvent, AuditSink
 from a2agw.dataplane import tracing
 from a2agw.dataplane.delegation import Chain
 from a2agw.dataplane.downstream import ResolvedAgent
+from a2agw.grants.enforce import DecisionView, GrantEnforcer, GrantRefused, unavailable
 from a2agw.identity.principal import Principal
 from a2agw.tasks.ownership import Owner, OwnershipStore, may_use_context, owns_task
 
@@ -131,7 +133,9 @@ class RoutingRequestHandler(RequestHandler):
         audit: AuditSink,
         request_timeout: float = 60.0,
         stream_idle_timeout: float = 300.0,
+        enforcer: GrantEnforcer | None = None,
     ) -> None:
+        self._enforcer = enforcer
         self._ownership = ownership
         self._audit = audit
         self._request_timeout = request_timeout
@@ -217,11 +221,46 @@ class RoutingRequestHandler(RequestHandler):
         if msg.context_id and not await may_use_context(self._ownership, msg.context_id, owner):
             raise _not_found()
 
+    def _authorize(
+        self, params: SendMessageRequest, context: ServerCallContext, call: _Call
+    ) -> None:
+        """Protected agents: a signed approval and grant for this call (GRT-002), checked last,
+        right before the downstream call. Everything else passes through unchanged."""
+        manifest = self._agent(context).manifest
+        if manifest.protected is None:
+            return
+        chain = context.state.get(STATE_CHAIN)
+        if self._enforcer is None or not isinstance(chain, Chain):
+            raise unavailable()
+        self._annotate(
+            call.event,
+            self._enforcer.check(params.message, manifest, chain, call.event.trace_id),
+        )
+
+    @staticmethod
+    def _annotate(event: AuditEvent, view: DecisionView) -> None:
+        event.policy_id, event.reason = "a2agw.grant", view.reason_code
+        event.signed_decision = view.record
+        if view.operation is not None:
+            event.operation_id = view.operation.operation_id
+            event.payment_id = view.operation.payment_id
+            event.requested_minor = view.operation.amount_minor
+            event.currency = view.operation.currency
+        if view.approval is not None:
+            event.approval_id = view.approval.approval_id
+        if view.grant is not None:
+            event.grant_ref = view.grant.leaf.ref
+            event.limit_minor = view.grant.leaf.limit_minor
+
     def _fail(self, call: _Call, exc: BaseException) -> A2AError:
         """Finish the audit event and map the exception for the caller (PROTO-004)."""
         if isinstance(exc, TaskNotFoundError):
             call.finish(self._audit, "task_not_found", "deny")
             return exc
+        if isinstance(exc, GrantRefused):
+            self._annotate(call.event, exc.view)
+            call.finish(self._audit, "authorization_denied", "deny")
+            return InvalidRequestError(message=f"authorization_denied: {exc.code}")
         if isinstance(exc, TimeoutError | A2AClientTimeoutError):
             call.finish(self._audit, "downstream_timeout", "error")
             return _downstream_failure()
@@ -242,6 +281,7 @@ class RoutingRequestHandler(RequestHandler):
         try:
             _, owner = self._owner(context)
             await self._check_message(params, owner, call)
+            self._authorize(params, context, call)
             result: Task | Message | None = None
             client = self._agent(context).client
             options = self._client_context(context, call, stream=False)
@@ -273,6 +313,7 @@ class RoutingRequestHandler(RequestHandler):
         try:
             _, owner = self._owner(context)
             await self._check_message(params, owner, call)
+            self._authorize(params, context, call)
         except Exception as exc:
             raise self._fail(call, exc) from None
         upstream = self._agent(context).stream_client.send_message(
