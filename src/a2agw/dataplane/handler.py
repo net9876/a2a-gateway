@@ -343,7 +343,7 @@ class RoutingRequestHandler(RequestHandler):
         """Finish the audit event and map the exception for the caller (PROTO-004)."""
         if isinstance(exc, PushNotificationNotSupportedError):
             call.finish(self._audit, "unsupported", "deny")
-            return exc
+            return PushNotificationNotSupportedError()  # never an agent's own error text
         if isinstance(exc, TaskNotFoundError):
             call.finish(self._audit, "task_not_found", "deny")
             return exc

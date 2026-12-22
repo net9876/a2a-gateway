@@ -38,3 +38,5 @@ docker/stdio-servers/*/node_modules/
 # local audit export target (mcpgw audit export --to ./audit-export)
 audit-export/
 refund-demo-out/
+tests/interop/js/node_modules/
+tests/interop/go/interop*
