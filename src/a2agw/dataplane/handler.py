@@ -14,11 +14,12 @@ import base64
 import binascii
 import logging
 import time
-from collections.abc import AsyncGenerator, AsyncIterator, Awaitable
-from dataclasses import dataclass
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from dataclasses import dataclass, field
 from typing import cast
 
 import anyio
+import anyio.to_thread
 from a2a.client import ClientCallContext
 from a2a.client.errors import A2AClientError, A2AClientTimeoutError
 from a2a.server.context import ServerCallContext
@@ -46,8 +47,10 @@ from a2a.types import (
     StreamResponse,
     SubscribeToTaskRequest,
     Task,
+    TaskArtifactUpdateEvent,
     TaskNotFoundError,
     TaskPushNotificationConfig,
+    TaskStatusUpdateEvent,
 )
 from a2a.utils.constants import (
     DEFAULT_LIST_TASKS_PAGE_SIZE,
@@ -56,14 +59,17 @@ from a2a.utils.constants import (
     VERSION_HEADER,
 )
 from a2a.utils.errors import A2AError
+from google.protobuf.message import Message as ProtoMessage
 from opentelemetry.trace import Span
 
 from a2agw.audit.events import AuditEvent, AuditSink
-from a2agw.dataplane import tracing
+from a2agw.dataplane import dlp, tracing
 from a2agw.dataplane.delegation import Chain
 from a2agw.dataplane.downstream import ResolvedAgent
+from a2agw.grants.decision import AUTHORIZATION_KEY, HANDOFF_KEY
 from a2agw.grants.enforce import DecisionView, GrantEnforcer, GrantRefused, unavailable
 from a2agw.identity.principal import Principal
+from a2agw.registry.manifests import AgentManifest
 from a2agw.tasks.ownership import Owner, OwnershipStore, may_use_context, owns_task
 
 log = logging.getLogger(__name__)
@@ -75,6 +81,8 @@ STATE_BINDING = "a2agw.binding"
 STATE_CHAIN = "a2agw.chain"
 STATE_OUTBOUND = "a2agw.outbound_headers"
 """Extra headers for the downstream call, set by the route (never caller headers)."""
+SCAN_INLINE_BYTES = 32 * 1024
+"""Larger messages are scanned for secrets off the event loop (SEC-005)."""
 LIST_FANOUT = 8
 """Concurrent GetTask calls to one agent while answering ListTasks."""
 
@@ -105,13 +113,41 @@ class _Call:
     started: float
     span: Span
     trace_headers: dict[str, str]
+    actions: dlp.DlpActions
+    request_scan: dlp.Scan = field(default_factory=dlp.Scan)
+    response_scan: dlp.Scan = field(default_factory=dlp.Scan)
 
     def finish(self, sink: AuditSink, outcome: str, decision: str = "allow") -> None:
         self.event.outcome = outcome
         self.event.decision = decision  # type: ignore[assignment]
         self.event.duration_ms = round((time.perf_counter() - self.started) * 1000, 2)
+        report = {
+            direction: scan.report(action)
+            for direction, scan, action in (
+                ("request", self.request_scan, self.actions.request),
+                ("response", self.response_scan, self.actions.response),
+            )
+            if scan.count
+        }
+        self.event.dlp = report or None
         tracing.end_downstream(self.span, outcome)
         sink(self.event)
+
+
+class _DlpBlocked(Exception):
+    def __init__(self, direction: str, scan: dlp.Scan) -> None:
+        super().__init__(direction)
+        self.direction = direction
+        self.rules = ", ".join(scan.rules)
+
+    def error(self) -> A2AError:
+        if self.direction == "request":
+            return InvalidRequestError(
+                message=f"Blocked by data loss prevention ({self.rules}); not sent to the agent"
+            )
+        return InvalidAgentResponseError(
+            message=f"Response withheld by data loss prevention ({self.rules}); the agent did run"
+        )
 
 
 def _not_found() -> TaskNotFoundError:
@@ -126,6 +162,9 @@ def _downstream_failure() -> InternalError:
     return InternalError(message="The agent could not be reached")
 
 
+_DEFAULT_DLP = dlp.DlpActions()
+
+
 class RoutingRequestHandler(RequestHandler):
     def __init__(
         self,
@@ -135,7 +174,9 @@ class RoutingRequestHandler(RequestHandler):
         request_timeout: float = 60.0,
         stream_idle_timeout: float = 300.0,
         enforcer: GrantEnforcer | None = None,
+        dlp_actions: dlp.DlpActions = _DEFAULT_DLP,
     ) -> None:
+        self._dlp = dlp_actions
         self._enforcer = enforcer
         self._ownership = ownership
         self._audit = audit
@@ -202,8 +243,49 @@ class RoutingRequestHandler(RequestHandler):
         tracing.annotate(method=method)
         span, trace_headers = tracing.start_downstream(event.alias or "", method)
         return _Call(
-            event=event, started=time.perf_counter(), span=span, trace_headers=trace_headers
+            event=event,
+            started=time.perf_counter(),
+            span=span,
+            trace_headers=trace_headers,
+            actions=self._actions(agent.manifest)
+            if isinstance(agent, ResolvedAgent)
+            else self._dlp,
         )
+
+    def _actions(self, manifest: AgentManifest) -> dlp.DlpActions:
+        return dlp.DlpActions(
+            manifest.dlp_request or self._dlp.request, manifest.dlp_response or self._dlp.response
+        )
+
+    @staticmethod
+    async def _scan(content: ProtoMessage, scan: Callable[[], dlp.Scan]) -> dlp.Scan:
+        """Large content is scanned in a worker thread, so other calls keep moving."""
+        if content.ByteSize() > SCAN_INLINE_BYTES:
+            return await anyio.to_thread.run_sync(scan)
+        return scan()
+
+    async def _inspect_request(
+        self, params: SendMessageRequest, context: ServerCallContext, call: _Call
+    ) -> None:
+        """Secrets and card numbers on the way to the agent (SEC-005)."""
+        if call.actions.request == "off":
+            return
+        # The signed records a protected agent needs (ADR 0009) are the gateway's own format.
+        protected = self._agent(context).manifest.protected is not None
+        skip = (AUTHORIZATION_KEY, HANDOFF_KEY) if protected else ()
+        call.request_scan.add(await self._scan(params, lambda: dlp.scan_request(params, skip)))
+        if call.request_scan.count and call.actions.request == "block":
+            raise _DlpBlocked("request", call.request_scan)
+
+    async def _inspect_response(self, event: dlp.Response, call: _Call) -> None:
+        """Secrets and card numbers on the way back; ``redact`` changes ``event`` in place."""
+        if call.actions.response == "off":
+            return
+        redact = call.actions.response == "redact"
+        found = await self._scan(event, lambda: dlp.scan_response(event, redact=redact))
+        call.response_scan.add(found)
+        if found.count and call.actions.response == "block":
+            raise _DlpBlocked("response", found)
 
     async def _record(self, owner: Owner, task_id: str, context_id: str) -> None:
         if task_id and not await self._ownership.claim_task(task_id, owner, context_id):
@@ -259,6 +341,10 @@ class RoutingRequestHandler(RequestHandler):
         if isinstance(exc, TaskNotFoundError):
             call.finish(self._audit, "task_not_found", "deny")
             return exc
+        if isinstance(exc, _DlpBlocked):
+            call.event.policy_id = f"a2agw.dlp_{exc.direction}"
+            call.finish(self._audit, "dlp_blocked", "deny")
+            return exc.error()
         if isinstance(exc, GrantRefused):
             self._annotate(call.event, exc.view)
             call.finish(self._audit, "authorization_denied", "deny")
@@ -271,6 +357,12 @@ class RoutingRequestHandler(RequestHandler):
                 log.exception("downstream call failed")
             call.finish(self._audit, "downstream_unavailable", "error")
             return _downstream_failure()
+        if call.actions.response != "off":  # an agent can put anything into its error (SEC-005)
+            doc, found = dlp.redact_json({"message": exc.message, "data": exc.data}, "/error")
+            if found.count:
+                call.response_scan.add(found)
+                if call.actions.response != "log":
+                    exc = type(exc)(message=doc["message"], data=doc["data"])
         call.finish(self._audit, type(exc).__name__, "error")
         return exc
 
@@ -283,6 +375,7 @@ class RoutingRequestHandler(RequestHandler):
         try:
             _, owner = self._owner(context)
             await self._check_message(params, owner, call)
+            await self._inspect_request(params, context, call)
             self._authorize(params, context, call)
             result: Task | Message | None = None
             client = self._agent(context).client
@@ -298,6 +391,7 @@ class RoutingRequestHandler(RequestHandler):
                     break
             if result is None:
                 raise _invalid_response()
+            await self._inspect_response(result, call)
         except Exception as exc:
             raise self._fail(call, exc) from None
         if isinstance(result, Task):
@@ -315,6 +409,7 @@ class RoutingRequestHandler(RequestHandler):
         try:
             _, owner = self._owner(context)
             await self._check_message(params, owner, call)
+            await self._inspect_request(params, context, call)
             self._authorize(params, context, call)
         except Exception as exc:
             raise self._fail(call, exc) from None
@@ -355,7 +450,7 @@ class RoutingRequestHandler(RequestHandler):
                         item = await anext(items)
                     except StopAsyncIteration:
                         break
-                event: Event
+                event: Task | Message | TaskStatusUpdateEvent | TaskArtifactUpdateEvent
                 if item.HasField("task"):
                     event = item.task
                     task_id, context_id = item.task.id, item.task.context_id
@@ -374,6 +469,7 @@ class RoutingRequestHandler(RequestHandler):
                 await self._record(owner, task_id, context_id)
                 call.event.task_id = task_id or call.event.task_id
                 call.event.context_id = context_id or call.event.context_id
+                await self._inspect_response(event, call)
                 yield event
         except GeneratorExit:
             outcome = "client_disconnected"
@@ -406,6 +502,7 @@ class RoutingRequestHandler(RequestHandler):
                     params, context=self._client_context(context, call, stream=False)
                 )
             )
+            await self._inspect_response(task, call)
         except Exception as exc:
             raise self._fail(call, exc) from None
         call.event.context_id = task.context_id or None
@@ -426,6 +523,7 @@ class RoutingRequestHandler(RequestHandler):
                     params, context=self._client_context(context, call, stream=False)
                 )
             )
+            await self._inspect_response(task, call)
         except Exception as exc:
             raise self._fail(call, exc) from None
         call.event.context_id = task.context_id or None
@@ -459,9 +557,16 @@ class RoutingRequestHandler(RequestHandler):
                 params,
                 self._client_context(context, call, stream=False),
             )
+            shown: list[Task] = []
+            for task in tasks:
+                try:
+                    await self._inspect_response(task, call)
+                except _DlpBlocked:
+                    continue  # one withheld task must not hide the others; GetTask says why
+                shown.append(task)
         except Exception as exc:
             raise self._fail(call, exc) from None
-        resp = ListTasksResponse(tasks=tasks, page_size=limit, total_size=page.total)
+        resp = ListTasksResponse(tasks=shown, page_size=limit, total_size=page.total)
         if offset + limit < page.total:
             resp.next_page_token = _encode_page_token(offset + limit)
         call.finish(self._audit, "ok")

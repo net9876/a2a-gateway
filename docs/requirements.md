@@ -148,7 +148,7 @@ Priority: **M** must (R1), **S** should (R1 if time allows), **C** could (R2).
 | SEC-002 | Downstream URLs come only from manifests; a card that points its interfaces at another host is used only through the manifest URL host (no card-driven SSRF). | M |
 | SEC-003 | Egress allow-list per agent (host of the manifest URL). | M |
 | SEC-004 | Every R1 SEC requirement has a negative test; `tests/test_security.py` fails CI when a due SEC requirement has no test marked `@pytest.mark.req`, or a test marks an ID this document does not define (M2d). | M (M2) |
-| SEC-005 | DLP on message parts (secrets, PAN) reusing MCP Gateway's DLP rules. | C |
+| SEC-005 | DLP on message content (secrets, PAN) reusing MCP Gateway's DLP rules (M5c, ADR 0012): a request with a match is refused before the agent sees it, matches in a response are redacted. Defaults per deployment, overridable per agent in the manifest. Audit names rules and places, never values. | C |
 
 ### 4.9 Protected operations (GRT, RCP, REV, TRC)
 

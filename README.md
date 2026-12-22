@@ -19,6 +19,7 @@ Status: **M4 done, running in an Azure lab** on Container Apps since 2026-12-15,
 - **Delegation chain**: a signed `A2A-Gateway-Chain` header links agent-to-agent calls through the gateway; loops and paths deeper than the limit are refused (ADR 0003).
 - **Protected operations**: an agent whose manifest has a `protected` section gets a message only with a signed human approval for exactly that operation; agents can pass on less than they hold, never more ([ADR 0009](docs/adr/0009-human-approval-and-delegated-grants.md)). Shown end to end with mock payments, signed receipts, human review and a trace viewer in the [refund demo](docs/refund-demo.md). Not used in the lab.
 - **Traffic control** shared by all replicas: per-caller and per-agent rates and concurrency, a call budget and fan-out limit per delegation root; 429 with `Retry-After` (ADR 0004).
+- **Data loss prevention**: a message that carries a credential or a card number is refused before it reaches the agent, and matches in responses are redacted; an agent's manifest can set other actions ([ADR 0012](docs/adr/0012-dlp-on-messages.md)).
 - **Limits**: 1 MiB requests, a deadline on downstream calls and an idle timeout on streams.
 - **OpenTelemetry** spans over OTLP, the caller's trace continued to the agent with `traceparent`, and the trace ID in every audit event (ADR 0005).
 

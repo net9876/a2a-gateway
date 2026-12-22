@@ -55,6 +55,16 @@ AGENT_SCHEMA: dict[str, Any] = {
                 },
             ]
         },
+        # Actions for secrets and card numbers, instead of the deployment's (SEC-005).
+        "dlp": {
+            "type": "object",
+            "additionalProperties": False,
+            "minProperties": 1,
+            "properties": {
+                "request": {"enum": ["block", "log", "off"]},
+                "response": {"enum": ["block", "redact", "log", "off"]},
+            },
+        },
         # Public keys (JWK) the agent's owner signs the card with (REG-008). Listing any makes
         # a valid signature required. Private and symmetric keys do not fit this schema.
         "card_keys": {
@@ -151,6 +161,10 @@ class AgentManifest:
     protected: Protected | None = None
     card_keys: tuple[CardKey, ...] = ()
     """Keys the card must be signed with, one valid signature at least; empty: not checked."""
+
+    dlp_request: Literal["block", "log", "off"] | None = None
+    dlp_response: Literal["block", "redact", "log", "off"] | None = None
+    """DLP actions for this agent (SEC-005); None: the deployment's default."""
 
     @property
     def egress_host(self) -> str:
@@ -255,6 +269,8 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
         if rule is not None
         else None,
         card_keys=card_keys,
+        dlp_request=data.get("dlp", {}).get("request"),
+        dlp_response=data.get("dlp", {}).get("response"),
     )
 
 
