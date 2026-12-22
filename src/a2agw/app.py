@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 
 import anyio
 from a2a.server.routes.jsonrpc_dispatcher import JsonRpcDispatcher
+from a2a.server.routes.rest_dispatcher import RestDispatcher
 from starlette.applications import Starlette
 
 from a2agw import telemetry
@@ -158,15 +159,17 @@ def create_app(
         [k.get_secret_value() for k in settings.chain_keys],
         ttl_seconds=settings.chain_ttl_seconds,
     )
+    context_builder = GatewayContextBuilder(signer)
     gateway = Gateway(
         catalog=catalog,
         verifier=build_verifier(settings, lambda: catalog.registry, jwks),
         policy=policy or (OpaPolicy(settings.opa_url) if settings.opa_url else AllowListPolicy()),
         dispatcher=JsonRpcDispatcher(
             request_handler=handler,
-            context_builder=GatewayContextBuilder(signer),
+            context_builder=context_builder,
             enable_v0_3_compat=True,  # PROTO-001
         ),
+        rest=RestDispatcher(handler, context_builder),  # PROTO-006
         audit=audit,
         signer=signer,
         admission=admission,

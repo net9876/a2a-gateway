@@ -19,6 +19,7 @@ import httpx
 from a2a.client import Client, ClientConfig, ClientFactory
 from a2a.client.card_resolver import parse_agent_card
 from a2a.types import AgentCard
+from a2a.utils.constants import TransportProtocol
 
 from a2agw.audit.events import AuditEvent, AuditSink
 from a2agw.registry.cards import CardError, card_pin, downstream_card, gateway_card
@@ -39,6 +40,18 @@ def default_http_client_factory(
         )
 
     return make
+
+
+def _client(http: httpx.AsyncClient, card: AgentCard, *, streaming: bool) -> Client:
+    config = ClientConfig(
+        httpx_client=http,
+        streaming=streaming,
+        supported_protocol_bindings=[
+            TransportProtocol.JSONRPC.value,
+            TransportProtocol.HTTP_JSON.value,
+        ],
+    )
+    return ClientFactory(config).create(card)
 
 
 @dataclass(slots=True)
@@ -152,12 +165,8 @@ class Catalog:
             pin=pin,
             card=gateway_card(card, self.gateway_url(alias)),
             outbound_version=version,
-            client=ClientFactory(ClientConfig(httpx_client=http, streaming=False)).create(
-                client_card
-            ),
-            stream_client=ClientFactory(ClientConfig(httpx_client=http, streaming=True)).create(
-                client_card
-            ),
+            client=_client(http, client_card, streaming=False),
+            stream_client=_client(http, client_card, streaming=True),
             http=http,
             checked_at=now,
         )

@@ -34,7 +34,7 @@ An enterprise **A2A Gateway**: a Python service between A2A clients (orchestrato
 - Building business agents. The repository ships only test fixtures (`examples/`).
 - LLM inference routing or token metering of model calls.
 - A public agent registry or marketplace.
-- gRPC and HTTP+JSON bindings (R2; JSON-RPC over HTTP only in R1) [A-01].
+- gRPC binding (R2). HTTP+JSON was added in M5 (PROTO-006) [A-01].
 - Push notifications (webhooks) to callers: an egress channel that needs its own controls; rejected with `PushNotificationNotSupportedError` until R2 [A-02].
 - Any Azure deployment in M0 to M2.
 
@@ -76,7 +76,7 @@ Priority: **M** must (R1), **S** should (R1 if time allows), **C** could (R2).
 | REG-001 | Agents are registered by manifest (YAML in `registry/agents/`), validated against a JSON schema at startup and in CI. A manifest names alias, owner, downstream card URL, card pin, allowed callers, downstream credential, state. | M |
 | REG-002 | Only agents in state `approved` are reachable. Every other state (`pending`, `suspended`, `retired`) answers like an unknown agent. | M |
 | REG-003 | **Card pinning**: the gateway fetches the downstream card, canonicalises it (JCS, RFC 8785, `signatures` excluded) and compares its SHA-256 with the manifest pin. On mismatch the agent is unavailable (fail closed) and an audit event is written. | M |
-| REG-004 | The gateway serves `GET /agents/{alias}/.well-known/agent-card.json`: the pinned card with `supportedInterfaces` rewritten to the gateway URL (1.0 and 0.3 JSON-RPC entries), the 0.3 top-level fields derived from them, and `securitySchemes` replaced by the gateway's own. The downstream address never appears. | M |
+| REG-004 | The gateway serves `GET /agents/{alias}/.well-known/agent-card.json`: the pinned card with `supportedInterfaces` rewritten to the gateway URL (JSON-RPC 1.0 and 0.3, HTTP+JSON 1.0), the 0.3 top-level fields derived from them, and `securitySchemes` replaced by the gateway's own. The downstream address never appears. | M |
 | REG-005 | `GET /agents` lists the approved agents the caller is allowed to call (alias, name, description, skills). Requires authentication. | S |
 | REG-006 | Card pin refresh with a CLI (`a2agw card pin <alias>`) that prints the new pin and a diff summary for the owner to approve. | S |
 | REG-007 | Registry in PostgreSQL with approval workflow and audit of changes (as MCP Gateway M2). Approval is a reviewed, merged pull request to `registry/`; `a2agw manifest apply` loads it with state-transition checks and records every change (actor, before, after). Kill switch for agents and callers on every replica; admin API `/admin/v1` for registered callers with the `A2a.Admin` role (ADR 0002). | C |
@@ -110,7 +110,7 @@ Priority: **M** must (R1), **S** should (R1 if time allows), **C** could (R2).
 | PROTO-003 | Supported methods: send, streaming send (SSE), get task, cancel task, subscribe to task. `ListTasks` is answered from the gateway's ownership store, never from the agent's own list (which holds every caller's tasks): pages come from the store, each task is read with `GetTask`, status and timestamp filters apply after the read (M2a). Push notification methods, and a push configuration inside a send: `PushNotificationNotSupportedError`. Extended card: `ExtendedAgentCardNotConfiguredError`. | M |
 | PROTO-004 | Downstream errors keep their A2A error code; transport failures become `InternalError` with a generic message. | M |
 | PROTO-005 | Request size limit (default 1 MiB) and downstream timeouts (connect 5 s, request 60 s, stream idle 300 s), all configurable. | S |
-| PROTO-006 | HTTP+JSON and gRPC bindings. | C |
+| PROTO-006 | HTTP+JSON binding of A2A 1.0 (M5a, ADR 0010): callers use `/agents/{alias}/message:send` and the other paths of the specification, with the same checks, limits and audit as JSON-RPC. An agent that offers no JSON-RPC is called over HTTP+JSON 1.0. The 0.3 form of the binding and gRPC are not offered. | C |
 
 ### 4.5 Tasks and contexts (TSK)
 
@@ -185,7 +185,7 @@ Design: ADR 0009. GRT-001 and GRT-002 are in the gateway. The others are shown i
 
 ## 7. Assumptions and open questions
 
-- **[A-01]** JSON-RPC is the only binding in R1; the SDK makes adding HTTP+JSON cheap later.
+- **[A-01]** JSON-RPC was the only binding until M5; HTTP+JSON 1.0 was added then (ADR 0010).
 - **[A-02]** Push notifications are out of R1.
 - **[A-03]** Azure lab, when approved, follows MCP Gateway's boundaries (`rg-minibank-lab`, separate state key, owner-approved applies).
 - **[Q-01]** Should user-delegated calls (`agent_for_user`, on-behalf-of) be in R1 or R2? Proposed R2.

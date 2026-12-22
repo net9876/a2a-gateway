@@ -71,6 +71,7 @@ log = logging.getLogger(__name__)
 STATE_PRINCIPAL = "a2agw.principal"
 STATE_AGENT = "a2agw.agent"
 STATE_REQUEST_ID = "a2agw.request_id"
+STATE_BINDING = "a2agw.binding"
 STATE_CHAIN = "a2agw.chain"
 STATE_OUTBOUND = "a2agw.outbound_headers"
 """Extra headers for the downstream call, set by the route (never caller headers)."""
@@ -190,6 +191,7 @@ class RoutingRequestHandler(RequestHandler):
             decision="allow",
             request_id=str(context.state.get(STATE_REQUEST_ID, "")),
             method=method,
+            binding=context.state.get(STATE_BINDING),
             alias=agent.manifest.alias if isinstance(agent, ResolvedAgent) else None,
             inbound_version=str(inbound) if inbound else PROTOCOL_VERSION_0_3,
             outbound_version=agent.outbound_version if isinstance(agent, ResolvedAgent) else None,

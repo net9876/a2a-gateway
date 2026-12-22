@@ -238,19 +238,21 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
         registry_dir: Path | None = None,
         settings_extra: dict[str, Any] | None = None,
         caller_agents: dict[str, str] | None = None,
+        http_json_agent: bool = False,
         **pin_overrides: str,
     ) -> Harness:
         """``card_urls``: where an agent's own card says it lives (default: its manifest
         endpoint). ``wrap_agent(alias, app)``: ASGI middleware in front of an agent.
         ``database_url`` + ``registry_dir``: the registry is written there as YAML and the
-        gateway keeps it in the database (REG-007); run the app's lifespan in the test."""
+        gateway keeps it in the database (REG-007); run the app's lifespan in the test.
+        ``http_json_agent``: the ``echo`` agent offers only the HTTP+JSON binding."""
         urls = {**AGENT_URLS, **(card_urls or {})}
         agents = {
-            "echo": create_agent_app(urls["echo"]),
+            "echo": create_agent_app(urls["echo"], http_json=http_json_agent),
             "legacy": create_agent_app(urls["legacy"], legacy=True),
         }
         cards = {
-            "echo": agent_card_to_dict(make_card(urls["echo"])),
+            "echo": agent_card_to_dict(make_card(urls["echo"], http_json=http_json_agent)),
             "legacy": agent_card_to_dict(make_card(urls["legacy"], legacy=True)),
         }
         served: dict[str, Any] = {

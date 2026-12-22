@@ -9,7 +9,7 @@
 
 ```
 Caller (orchestrator / agent)
-   │  A2A 1.0 or 0.3, JSON-RPC, Entra bearer token
+   │  A2A 1.0 or 0.3 over JSON-RPC, or 1.0 over HTTP+JSON; Entra bearer token
    ▼
 A2A Gateway ── registry (manifests, card pins) ── policy (allow-list → OPA)
    │            ownership store (tasks, contexts) ── audit ── OTel
@@ -66,6 +66,7 @@ The dispatcher returns the result in the inbound version's wire shape; the clien
 - **D9. Traffic control in the shared database** (ADR 0004). Per-caller and per-agent rates and concurrency, a call budget and fan-out limit per delegation root; all-or-nothing admission in PostgreSQL shared by replicas; 429 with `Retry-After`, 503 if the store is down.
 - **D10. Own spans, W3C trace context only** (ADR 0005). A SERVER span per request and a CLIENT span per downstream call over OTLP; `traceparent` goes to the agent, `baggage` never does; the audit records `trace_id`. The SDK's legacy tracing is off.
 - **D11. Human approval is a signed record of its own** (ADR 0009). For agents with a `protected` manifest section the gateway verifies the approval, the narrowed grants and their binding to the chain before the call, and signs its decision. The executing service verifies again and enforces single use. Without keys such calls are refused.
+- **D12. HTTP+JSON is a second door to the same room** (ADR 0010). Its routes run the same authentication, policy, chain, size and traffic checks, then the SDK's REST dispatcher calls the same `RoutingRequestHandler`.
 
 ## 5. Deployment (M4, ADR 0006)
 

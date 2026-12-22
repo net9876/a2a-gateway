@@ -1,4 +1,4 @@
-"""HTTP endpoints: per-agent card and JSON-RPC (D1), agent listing, health.
+"""HTTP endpoints: per-agent card, JSON-RPC and HTTP+JSON (D1, D12), agent listing, health.
 
 Order on every agent endpoint: authenticate (401) → policy (unknown and denied are both 404,
 AUZ-001) → delegation chain for calls (400/403, DLG-001) → resolve the pinned card (503 if
@@ -18,7 +18,8 @@ from a2a.server.context import ServerCallContext
 from a2a.server.request_handlers.response_helpers import agent_card_to_dict
 from a2a.server.routes.common import ServerCallContextBuilder
 from a2a.server.routes.jsonrpc_dispatcher import JsonRpcDispatcher
-from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH
+from a2a.server.routes.rest_dispatcher import RestDispatcher
+from a2a.utils.constants import AGENT_CARD_WELL_KNOWN_PATH, TransportProtocol
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
@@ -36,6 +37,7 @@ from a2agw.dataplane.delegation import Chain, ChainSigner, Rejection
 from a2agw.dataplane.downstream import Catalog, ResolvedAgent
 from a2agw.dataplane.handler import (
     STATE_AGENT,
+    STATE_BINDING,
     STATE_CHAIN,
     STATE_OUTBOUND,
     STATE_PRINCIPAL,
@@ -52,6 +54,8 @@ log = logging.getLogger(__name__)
 _STRIPPED_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
 
 SUSPENDED = "a2agw.suspended"
+
+Endpoint = Callable[[Request], Awaitable[Response]]
 
 
 class GatewayContextBuilder(ServerCallContextBuilder):
@@ -75,6 +79,7 @@ class GatewayContextBuilder(ServerCallContextBuilder):
                 STATE_PRINCIPAL: request.state.principal,
                 STATE_AGENT: request.state.agent,
                 STATE_REQUEST_ID: request.state.request_id,
+                STATE_BINDING: request.state.binding,
                 STATE_CHAIN: chain,
                 STATE_OUTBOUND: outbound,
             }
@@ -146,6 +151,7 @@ class Gateway:
     verifier: EntraTokenVerifier
     policy: AccessPolicy
     dispatcher: JsonRpcDispatcher
+    rest: RestDispatcher
     audit: AuditSink
     signer: ChainSigner
     admission: AdmissionStore
@@ -283,9 +289,7 @@ class Gateway:
             return JSONResponse({"error": result.code}, status_code=result.status)
         return result
 
-    async def _traced(
-        self, request: Request, endpoint: Callable[[Request], Awaitable[Response]]
-    ) -> Response:
+    async def _traced(self, request: Request, endpoint: Endpoint) -> Response:
         """Run ``endpoint`` inside the request span (OBS-001). The span ends once the
         response has been sent, so a stream is measured to its end."""
         span, token = tracing.start_request(request.headers, request.path_params["alias"])
@@ -301,12 +305,27 @@ class Gateway:
         return _AfterResponse(response, end)
 
     async def rpc(self, request: Request) -> Response:
-        return await self._traced(request, self._rpc)
+        return await self._traced(
+            request,
+            lambda r: self._call(r, TransportProtocol.JSONRPC, self.dispatcher.handle_requests),
+        )
+
+    def _rest(self, dispatch: Endpoint) -> Endpoint:
+        """An HTTP+JSON endpoint (PROTO-006). It passes the same gates as JSON-RPC."""
+
+        async def endpoint(request: Request) -> Response:
+            return await self._traced(
+                request, lambda r: self._call(r, TransportProtocol.HTTP_JSON, dispatch)
+            )
+
+        return endpoint
 
     async def card(self, request: Request) -> Response:
         return await self._traced(request, self._card)
 
-    async def _rpc(self, request: Request) -> Response:
+    async def _call(
+        self, request: Request, binding: TransportProtocol, dispatch: Endpoint
+    ) -> Response:
         admitted = await self._admit(request, "agent.call")
         if isinstance(admitted, Response):
             return admitted
@@ -340,8 +359,9 @@ class Gateway:
                     log.warning("could not release an admission lease")
 
         request.state.principal, request.state.agent = principal, agent
+        request.state.binding = binding.value
         try:
-            response = await self.dispatcher.handle_requests(request)
+            response = await dispatch(request)
         except BaseException:
             await release()
             raise
@@ -436,4 +456,30 @@ class Gateway:
             Route("/agents", self.list_agents, methods=["GET"]),
             Route("/agents/{alias}" + AGENT_CARD_WELL_KNOWN_PATH, self.card, methods=["GET"]),
             Route("/agents/{alias}", self.rpc, methods=["POST"]),
+            *self._rest_routes(),
+        ]
+
+    def _rest_routes(self) -> list[Route]:
+        """HTTP+JSON binding of A2A 1.0 (PROTO-006). Written out instead of using the SDK's
+        ``create_rest_routes``, which also mounts every route under ``/{tenant}``."""
+        r = self.rest
+        push = "/tasks/{id}/pushNotificationConfigs"
+        table: list[tuple[str, str, Endpoint]] = [
+            ("POST", "/message:send", r.on_message_send),
+            ("POST", "/message:stream", r.on_message_send_stream),
+            ("POST", "/tasks/{id}:cancel", r.on_cancel_task),
+            ("GET", "/tasks/{id}:subscribe", r.on_subscribe_to_task),
+            ("POST", "/tasks/{id}:subscribe", r.on_subscribe_to_task),
+            ("GET", "/tasks/{id}", r.on_get_task),
+            ("GET", "/tasks", r.list_tasks),
+            # Refused by the handler (PROTO-003), with the error the specification names.
+            ("POST", push, r.set_push_notification),
+            ("GET", push, r.list_push_notifications),
+            ("GET", push + "/{push_id}", r.get_push_notification),
+            ("DELETE", push + "/{push_id}", r.delete_push_notification),
+            ("GET", "/extendedAgentCard", r.handle_authenticated_agent_card),
+        ]
+        return [
+            Route("/agents/{alias}" + path, self._rest(dispatch), methods=[method])
+            for method, path, dispatch in table
         ]
