@@ -57,7 +57,13 @@ def tool_caller(client: Client) -> CallTool:
     return call
 
 
-def mcp_gateway_tools(url: str, token: TokenProvider, timeout: float = 30.0) -> ConnectTools:
+# One reply of MCP Gateway: it may have to start from zero first (about 50 s in the lab).
+REPLY_SECONDS = 100.0
+
+
+def mcp_gateway_tools(
+    url: str, token: TokenProvider, timeout: float = REPLY_SECONDS
+) -> ConnectTools:
     @asynccontextmanager
     async def connect(trace_headers: dict[str, str]) -> AsyncIterator[CallTool]:
         headers = {**trace_headers, "Authorization": f"Bearer {await token()}"}
