@@ -4,6 +4,7 @@
 from __future__ import annotations
 
 from pathlib import Path
+from typing import Literal
 
 from pydantic import Field, SecretStr, field_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
@@ -62,6 +63,13 @@ class Settings(BaseSettings):
     stream_idle_seconds: float = Field(default=300.0, gt=0)
     """Longest gap between two events of a downstream stream."""
     card_ttl_seconds: float = 300.0
+
+    # Data loss prevention: secrets and card numbers (SEC-005, ADR 0012). A manifest may set
+    # other actions for its agent (``dlp:``).
+    dlp_request_action: Literal["block", "log", "off"] = "block"
+    """``block`` refuses the call before the agent sees it."""
+    dlp_response_action: Literal["block", "redact", "log", "off"] = "redact"
+    """``redact`` replaces each match with ``[REDACTED:<rule>]``."""
 
     # Delegation chain (DLG-001, ADR 0003)
     chain_keys: list[SecretStr] = Field(default_factory=list[SecretStr])

@@ -23,6 +23,7 @@ from a2agw.dataplane.admission import (
     TrafficLimits,
 )
 from a2agw.dataplane.delegation import ChainSigner
+from a2agw.dataplane.dlp import DlpActions
 from a2agw.dataplane.downstream import Catalog, HttpClientFactory, default_http_client_factory
 from a2agw.dataplane.handler import RoutingRequestHandler
 from a2agw.dataplane.limits import Rate
@@ -142,6 +143,7 @@ def create_app(
         request_timeout=settings.request_timeout_seconds,
         stream_idle_timeout=settings.stream_idle_seconds,
         enforcer=build_enforcer(settings),
+        dlp_actions=DlpActions(settings.dlp_request_action, settings.dlp_response_action),
     )
     admission: AdmissionStore = (
         SqlAdmissionStore(sessionmaker(engine)) if engine is not None else MemoryAdmissionStore()

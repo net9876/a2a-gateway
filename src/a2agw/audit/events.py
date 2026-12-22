@@ -57,6 +57,10 @@ class AuditEvent:
     currency: str | None = None
     signed_decision: dict[str, Any] | None = None
 
+    dlp: dict[str, Any] | None = None
+    """``{"request"|"response": {action, count, rules, findings}}`` (SEC-005): rule names and
+    places, never the matched values."""
+
     outcome: str | None = None
     duration_ms: float | None = None
     time: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
