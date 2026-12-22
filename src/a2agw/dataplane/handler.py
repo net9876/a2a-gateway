@@ -300,6 +300,9 @@ class RoutingRequestHandler(RequestHandler):
         msg = params.message
         call.event.task_id = msg.task_id or None
         call.event.context_id = msg.context_id or None
+        if params.configuration.HasField("task_push_notification_config"):
+            # The agent would post task content to an address the caller chose (PROTO-003).
+            raise PushNotificationNotSupportedError()
         if msg.task_id and not await owns_task(self._ownership, msg.task_id, owner):
             raise _not_found()
         if msg.context_id and not await may_use_context(self._ownership, msg.context_id, owner):
@@ -338,6 +341,9 @@ class RoutingRequestHandler(RequestHandler):
 
     def _fail(self, call: _Call, exc: BaseException) -> A2AError:
         """Finish the audit event and map the exception for the caller (PROTO-004)."""
+        if isinstance(exc, PushNotificationNotSupportedError):
+            call.finish(self._audit, "unsupported", "deny")
+            return exc
         if isinstance(exc, TaskNotFoundError):
             call.finish(self._audit, "task_not_found", "deny")
             return exc

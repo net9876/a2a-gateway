@@ -92,6 +92,32 @@ async def test_unsupported_methods(harness: Any) -> None:
     assert body["error"]["code"] in (-32003, -32602)
 
 
+@pytest.mark.req("PROTO-003")
+@pytest.mark.parametrize("alias", ["echo", "legacy"])
+@pytest.mark.parametrize("stream", [False, True])
+@pytest.mark.parametrize("version", ["1.0", "0.3"])
+async def test_push_config_inside_send_is_refused(
+    harness: Any, alias: str, stream: bool, version: str
+) -> None:
+    """Otherwise an agent would post task content to an address the caller chose."""
+    h = await harness()
+    hook = {"url": "https://example.invalid/hook"}
+    if version == "1.0":
+        params = msg_v10("x") | {"configuration": {"taskPushNotificationConfig": hook}}
+    else:
+        params = msg_v03("x") | {"configuration": {"pushNotificationConfig": hook}}
+    header = version if version == "1.0" else None
+    method = (V10 if version == "1.0" else V03)["stream" if stream else "send"]
+    if stream:
+        (body,) = await h.stream(alias, method, params, version=header)
+    else:
+        body = await h.rpc(alias, method, params, version=header)
+    assert body["error"]["code"] == -32003
+    assert not [r for r in h.agents[alias].requests if "content-length" in r]
+    event = h.audit.events[-1]
+    assert (event.outcome, event.decision) == ("unsupported", "deny")
+
+
 async def test_unknown_version_rejected(harness: Any) -> None:
     h = await harness()
     body = await h.rpc("echo", "SendMessage", msg_v10("x"), version="9.9")
