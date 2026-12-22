@@ -183,7 +183,7 @@ async def test_response_is_redacted_everywhere(harness: Any) -> None:
     held = await h.rpc("echo", "SendMessage", msg_v10(f"hold {VISA}"))
     canceled = await h.rpc("echo", "CancelTask", {"id": held["result"]["task"]["id"]})
     for answer in (sent, got, listed, streamed, held, canceled):
-        assert "4111" not in json.dumps(answer) and "[REDACTED:pan]" in json.dumps(answer)
+        assert VISA not in json.dumps(answer) and "[REDACTED:pan]" in json.dumps(answer)
     sent_event = next(e for e in h.audit.events if e.method == "SendMessage")
     assert sent_event.dlp["request"]["action"] == "log"
     assert sent_event.dlp["response"]["action"] == "redact"
@@ -194,10 +194,10 @@ async def test_response_can_be_withheld(harness: Any) -> None:
     h = await harness(settings_extra={**LOG_REQUEST, "dlp_response_action": "block"})
     clean = await h.rpc("echo", "SendMessage", msg_v10("clean"))
     body = await h.rpc("echo", "SendMessage", msg_v10(VISA))
-    assert "withheld" in body["error"]["message"] and "4111" not in json.dumps(body)
+    assert "withheld" in body["error"]["message"] and VISA not in json.dumps(body)
     assert h.audit.events[-1].policy_id == "a2agw.dlp_response"
     events = await h.stream("echo", "SendStreamingMessage", msg_v10(VISA))
-    assert "withheld" in json.dumps(events[-1]) and "4111" not in json.dumps(events)
+    assert "withheld" in json.dumps(events[-1]) and VISA not in json.dumps(events)
     # A withheld task does not hide the others.
     listed = await h.rpc("echo", "ListTasks", {})
     assert [t["id"] for t in listed["result"]["tasks"]] == [clean["result"]["task"]["id"]]
