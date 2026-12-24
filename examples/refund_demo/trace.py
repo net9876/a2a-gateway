@@ -92,12 +92,21 @@ def from_audit(e: AuditEvent) -> TraceEvent | None:
     """A gateway audit event as a trace event; None for events without a usable trace."""
     if e.trace_id is None or not TRACE_ID.fullmatch(e.trace_id):
         return None
+    event = {"allow": "call.allowed", "deny": "call.denied"}.get(e.decision, "call.failed")
+    decision = {"allow": "ALLOW", "deny": "DENY"}.get(e.decision)
+    if e.signed_decision is not None:
+        # The record states the authorization. A call that passed it can still fail later (the
+        # agent returns an error, its response is withheld), and that is not a denial.
+        refused = e.outcome == "authorization_denied"
+        decision = "DENY" if refused else "ALLOW"
+        if not refused and e.decision != "allow":
+            event = "call.failed"
     return TraceEvent(
         trace_id=e.trace_id,
         component=GATEWAY,
-        event={"allow": "call.allowed", "deny": "call.denied"}.get(e.decision, "call.failed"),
+        event=event,
         time=datetime.fromisoformat(e.time).isoformat(timespec="microseconds"),
-        decision="ALLOW" if e.decision == "allow" else "DENY",
+        decision=decision,
         reason_code=e.reason or None,
         actor=e.caller or e.user_id,
         target=e.alias,
