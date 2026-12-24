@@ -71,6 +71,8 @@ def _describe(e: TraceEvent) -> str:
             return f"Checked the approval and let the refund request go to {target}"
         case "call.denied":
             return f"Stopped the refund request before it reached {target}"
+        case "call.failed" if e.decision == "ALLOW":
+            return f"Checked the approval and allowed the call to {target}, which did not complete"
         case "call.failed":
             return f"The call to {target} failed"
         case "agent.reached":
@@ -149,11 +151,16 @@ def _verdict(signed: list[TraceEvent], intended: bool) -> dict[str, Any]:
         }
     last = signed[-1]
     if last.component == GATEWAY and last.decision == "ALLOW":
+        then = (
+            f"the call to the {label(last.target).lower()} did not complete and"
+            if last.event == "call.failed"
+            else "but"
+        )
         return {
             "status": "UNKNOWN",
             "by": None,
             "reason_code": None,
-            "reason": "The gateway let the request pass, but the billing service recorded no "
+            "reason": f"The gateway let the request pass, {then} the billing service recorded no "
             "decision.",
         }
     status = {"ALLOW": "ALLOWED", "DENY": "DENIED", "PENDING_REVIEW": "ON HOLD"}

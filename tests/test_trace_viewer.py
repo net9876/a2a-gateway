@@ -9,11 +9,15 @@ from pathlib import Path
 from typing import Any
 
 import pytest
+from a2a.utils.errors import InternalError
 from refund_demo.agents import Script
 from refund_demo.identity import AUDITOR, REVIEWER
-from refund_demo.trace import BILLING, GATEWAY, SERVICE, TraceEvent, TraceStore
+from refund_demo.trace import BILLING, GATEWAY, SERVICE, TraceEvent, TraceStore, from_audit
 from refund_demo.view import build_view
 from refund_demo.world import PAYMENT, World, build, refund
+
+from a2agw.audit.events import AuditEvent, Decision
+from a2agw.grants.decision import DECISION
 
 pytestmark = pytest.mark.req("TRC-001")
 
@@ -130,6 +134,80 @@ async def test_a_changed_decision_is_not_used(world: World) -> None:
     assert v is not None
     assert v["verdict"]["status"] == "UNKNOWN"
     assert any("failed verification" in w for w in v["warnings"])
+
+
+async def failed_call(w: World) -> str:
+    """The gateway allows the call, then the billing agent fails: here, as when a tool it needs
+    is denied to it."""
+
+    def fail(body: dict[str, Any]) -> None:
+        raise InternalError(message="The tool was denied")
+
+    return (await w.run(Script(refund(), billing_tamper=fail))).trace_id
+
+
+async def test_a_call_that_fails_after_it_was_allowed(world: World) -> None:
+    trace_id = await failed_call(world)
+    event = world.store.read(trace_id)
+    failed = next(e for e in event if e.event == "call.failed" and e.target == BILLING)
+    assert (failed.decision, failed.reason_code, failed.outcome) == (
+        "ALLOW",
+        "authorized",
+        "InternalError",
+    )
+    v = await view(world, trace_id)
+    assert v["warnings"] == []
+    assert (v["verdict"]["status"], v["money"]["state"]) == ("UNKNOWN", "none")
+    assert "the call to the billing agent did not complete" in v["verdict"]["reason"]
+    row = next(r for r in v["timeline"] if r["event_id"] == failed.event_id)
+    assert (row["decision"], row["signature"]) == ("ALLOW", "verified")
+    assert row["text"] == (
+        "Checked the approval and allowed the call to Billing agent, which did not complete"
+    )
+    assert v["approved_minor"] == 10_000
+    assert states(v)[2] == "reached"
+
+
+async def test_a_changed_decision_of_a_failed_call_is_not_used(world: World) -> None:
+    trace_id = await failed_call(world)
+    events = world.store.read(trace_id)
+    i, failed = next((i, e) for i, e in enumerate(events) if e.record is not None)
+    assert failed.record is not None
+    payload = failed.record["payload"] | {"decision": "DENY"}
+    events[i] = replace(failed, decision="DENY", record=failed.record | {"payload": payload})
+    v = await build_view(trace_id, events, world.trust, world.ledger)
+    assert v is not None
+    assert any("failed verification" in w for w in v["warnings"])
+    assert v["approved_minor"] is None
+
+
+@pytest.mark.parametrize(
+    ("audited", "outcome", "signed", "expected"),
+    [
+        ("allow", "ok", True, ("call.allowed", "ALLOW")),
+        ("deny", "authorization_denied", True, ("call.denied", "DENY")),
+        # The response was withheld: the call had been allowed, and the agent did run.
+        ("deny", "dlp_blocked", True, ("call.failed", "ALLOW")),
+        ("error", "downstream_timeout", True, ("call.failed", "ALLOW")),
+        # Without a signed decision, a failure is not a denial.
+        ("error", "downstream_unavailable", False, ("call.failed", None)),
+        ("deny", "task_not_found", False, ("call.denied", "DENY")),
+    ],
+)
+def test_an_audit_event_keeps_its_authorization_decision(
+    audited: Decision, outcome: str, signed: bool, expected: tuple[str, str | None]
+) -> None:
+    event = from_audit(
+        AuditEvent(
+            event="a2a.call",
+            decision=audited,
+            outcome=outcome,
+            trace_id="a" * 32,
+            signed_decision={"type": DECISION} if signed else None,
+        )
+    )
+    assert event is not None
+    assert (event.event, event.decision) == expected
 
 
 async def test_a_record_of_another_trace_is_not_used(world: World) -> None:
