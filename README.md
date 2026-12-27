@@ -68,7 +68,7 @@ uv run python scripts/demo_client.py echo-legacy "hello" --raw03     # raw 0.3 r
 
 ### Chat
 
-A chat page whose model finds and chooses the agent through the gateway ([chat orchestrator](docs/chat-orchestrator.md), [ADR 0013](docs/adr/0013-chat-orchestrator.md)). Offline, in one process, with a stand-in for the model; not deployed to the lab yet:
+A chat page whose model finds and chooses the agent through the gateway ([chat orchestrator](docs/chat-orchestrator.md), [ADR 0013](docs/adr/0013-chat-orchestrator.md)). Offline, in one process, with a stand-in for the model (the lab runs it with a real one since 2026-12-27):
 
 ```bash
 uv run python examples/chat_demo.py    # then open http://localhost:9200

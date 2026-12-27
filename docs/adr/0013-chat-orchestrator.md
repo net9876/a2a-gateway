@@ -1,6 +1,6 @@
 # ADR 0013: Chat orchestrator that finds agents through the gateway
 
-- Status: accepted for the code; the Azure deployment waits for the owner's approval
+- Status: accepted; in the lab since 2026-12-27 with the owner's approval
 - Date: 2026-12-27
 - Requirements: REG-005, IDN-003, IDN-004, AUZ-001, PROTO-005, OBS-001, NFR-SEC-001
 
