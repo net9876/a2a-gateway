@@ -1,6 +1,6 @@
 # Calls on behalf of the signed-in user
 
-Decision and diagram: [ADR 0015](adr/0015-user-identity-end-to-end.md). MCP Gateway's side: `docs/user-identity-rollout.md` there. Everything is **off by default** and not in the lab yet.
+Decision and diagram: [ADR 0015](adr/0015-user-identity-end-to-end.md). MCP Gateway's side: `docs/user-identity-rollout.md` there. Everything is **off by default**; the lab has it on since 2026-12-27.
 
 ## Who decides what
 
