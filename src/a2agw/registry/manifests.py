@@ -23,6 +23,13 @@ AgentState = Literal["pending", "approved", "suspended", "retired"]
 
 _NAME = r"^[a-z0-9][a-z0-9-]{1,39}$"
 
+_TOOLS: dict[str, Any] = {
+    "type": "array",
+    "maxItems": 100,
+    "uniqueItems": True,
+    "items": {"type": "string", "pattern": r"^[A-Za-z0-9_-]+\.[A-Za-z0-9_.-]+$"},
+}
+
 AGENT_SCHEMA: dict[str, Any] = {
     "type": "object",
     "additionalProperties": False,
@@ -37,8 +44,30 @@ AGENT_SCHEMA: dict[str, Any] = {
         "card_sha256": {"type": "string", "pattern": "^([0-9a-f]{64}|unpinned)$"},
         "allowed_callers": {"type": "array", "items": {"type": "string", "pattern": _NAME}},
         "allowed_roles": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        # Users an acting caller (on_behalf_of) may call this agent for (ADR 0015).
+        "user_roles": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        # Limits the agent inherits, signed for the MCP gateway it uses (ADR 0015).
+        "delegation": {
+            "type": "object",
+            "additionalProperties": False,
+            "required": ["audience", "actor_env", "tools"],
+            "properties": {
+                "audience": {"type": "string", "minLength": 1},
+                "actor_env": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
+                "tools": _TOOLS,
+            },
+        },
         "credential": {
             "oneOf": [
+                {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["type", "scope"],
+                    "properties": {
+                        "type": {"const": "obo"},
+                        "scope": {"type": "string", "pattern": "^api://[A-Za-z0-9._/-]{1,200}$"},
+                    },
+                },
                 {
                     "type": "object",
                     "additionalProperties": False,
@@ -113,6 +142,10 @@ CALLER_SCHEMA: dict[str, Any] = {
         "description": {"type": "string"},
         "client_id_env": {"type": "string", "pattern": "^[A-Z][A-Z0-9_]*$"},
         "agent": {"type": "string", "pattern": _NAME},
+        # Acts for signed-in users, and only for them (ADR 0015).
+        "on_behalf_of": {"type": "boolean"},
+        # The most any agent may use at the MCP gateway when called through this caller.
+        "tools": _TOOLS,
     },
 }
 
@@ -123,8 +156,10 @@ class ManifestError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class Credential:
-    type: Literal["none", "bearer_env"]
+    type: Literal["none", "bearer_env", "obo"]
     env: str | None = None
+    scope: str | None = None
+    """``obo``: the agent's delegated scope; the call carries a token for the user."""
 
     def bearer(self) -> str | None:
         """Downstream credential value; never logged (IDN-003/004)."""
@@ -148,6 +183,19 @@ class Protected:
 
 
 @dataclass(frozen=True, slots=True)
+class DelegationRule:
+    """What the agent may use at the MCP gateway for a user (ADR 0015)."""
+
+    audience: str
+    actor_env: str
+    """Environment variable with the agent's own client ID, which the limits are bound to."""
+    tools: frozenset[str]
+
+    def actor(self) -> str | None:
+        return os.environ.get(self.actor_env) or None
+
+
+@dataclass(frozen=True, slots=True)
 class AgentManifest:
     alias: str
     name: str
@@ -160,6 +208,8 @@ class AgentManifest:
     allowed_roles: frozenset[str]
     credential: Credential
     protected: Protected | None = None
+    user_roles: frozenset[str] = frozenset()
+    delegation: DelegationRule | None = None
     card_keys: tuple[CardKey, ...] = ()
     """Keys the card must be signed with, one valid signature at least; empty: not checked."""
 
@@ -180,6 +230,10 @@ class CallerManifest:
     agent: str | None = None
     """Alias of the registered agent this caller runs, when it is one: it may then pass on
     the delegation chain the gateway sent that agent (DLG-001)."""
+
+    on_behalf_of: bool = False
+    """The caller acts for signed-in users: only delegated tokens are accepted from it."""
+    tools: frozenset[str] | None = None
 
     def client_id(self) -> str | None:
         return os.environ.get(self.client_id_env) or None
@@ -273,6 +327,11 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
         raise ManifestError(f"{source}: card_keys: {e}") from None
     if len({k.kid for k in card_keys}) != len(card_keys):
         raise ManifestError(f"{source}: card_keys: every kid must be different")
+    limits = cast(dict[str, Any] | None, data.get("delegation"))
+    if limits is not None and cred["type"] != "obo":
+        raise ManifestError(f"{source}: delegation needs credential type obo")
+    if data.get("protected") and cred["type"] == "obo":
+        raise ManifestError(f"{source}: a protected agent cannot use credential type obo yet")
     return AgentManifest(
         alias=data["alias"],
         name=data["name"],
@@ -283,7 +342,17 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
         card_sha256=data["card_sha256"],
         allowed_callers=frozenset(data.get("allowed_callers", [])),
         allowed_roles=frozenset(data.get("allowed_roles", [])),
-        credential=Credential(type=cred["type"], env=cred.get("env")),  # type: ignore[arg-type]
+        credential=Credential(
+            type=cred["type"],  # type: ignore[arg-type]
+            env=cred.get("env"),
+            scope=cred.get("scope"),
+        ),
+        user_roles=frozenset(data.get("user_roles", [])),
+        delegation=DelegationRule(
+            limits["audience"], limits["actor_env"], frozenset(limits["tools"])
+        )
+        if limits is not None
+        else None,
         protected=Protected(
             action=rule["action"],
             audience=rule["audience"],
@@ -300,8 +369,15 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
 
 def parse_caller(source: str, data: dict[str, Any]) -> CallerManifest:
     _validate(source, data, CALLER_SCHEMA)
+    if data.get("agent") and data.get("on_behalf_of"):
+        # Its earlier limits would have to be carried over too; not supported yet (ADR 0015).
+        raise ManifestError(f"{source}: a caller that runs an agent cannot act for users")
     return CallerManifest(
-        name=data["name"], client_id_env=data["client_id_env"], agent=data.get("agent")
+        name=data["name"],
+        client_id_env=data["client_id_env"],
+        agent=data.get("agent"),
+        on_behalf_of=data.get("on_behalf_of", False),
+        tools=frozenset(data["tools"]) if "tools" in data else None,
     )
 
 

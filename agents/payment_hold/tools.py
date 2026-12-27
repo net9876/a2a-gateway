@@ -8,7 +8,7 @@ involved; only W3C trace context is passed on.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from typing import Any
 
@@ -43,11 +43,11 @@ def token_provider(scope: str, client_id: str | None) -> TokenProvider:
     return get
 
 
-def tool_caller(client: Client) -> CallTool:
+def tool_caller(client: Client, names: Mapping[str, str] = GATEWAY_TOOLS) -> CallTool:
     async def call(name: str, arguments: dict[str, str]) -> ToolResult:
         args: dict[str, Any] = dict(arguments)
         try:
-            result = await client.call_tool(GATEWAY_TOOLS[name], args)
+            result = await client.call_tool(names[name], args)
         except MCPError as exc:
             # Denied, unknown tool, upstream down: not the same as "no such payment".
             raise RuntimeError("MCP Gateway refused or failed the tool call") from exc

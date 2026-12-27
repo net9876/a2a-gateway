@@ -1,0 +1,21 @@
+# The payment-hold analyst for signed-in users (ADR 0015): same code and skills as payment-hold,
+# deployed in user mode as a2agw-payment-hold-user. It gets a token for the user plus signed
+# limits, and never works as itself. payment-hold stays the machine-only agent.
+alias: payment-hold-user
+name: Payment-hold analyst (signed-in user)
+owner: platform
+state: pending          # approved in a reviewed PR after the rollout (docs/user-identity.md)
+endpoint: http://a2agw-payment-hold-user/
+card_url: http://a2agw-payment-hold-user/.well-known/agent-card.json
+card_sha256: 3cf57c604e2dec5da9ddfa87f2016aee2d795405212173ca9e90f058761f3e41
+allowed_callers: [lab-chat-user]
+user_roles: [A2a.Payments]
+credential:
+  type: obo
+  scope: api://a2agw-payment-hold-user/Agent.Access
+delegation:
+  audience: api://mcpgw-lab
+  actor_env: A2AGW_PAYMENT_HOLD_USER_CLIENT_ID
+  tools:
+    - minibank-payments.get_payment
+    - minibank-policy-mcp.get_hold_policy

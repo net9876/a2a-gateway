@@ -4,7 +4,8 @@
 #
 # Two identities, kept apart:
 # - The managed identity calls the A2A Gateway (app role A2a.Agents) and the model. The gateway sees
-#   this application, never the user.
+#   this application, never the user. With user_identity_enabled (ADR 0015) it loses that role: calls
+#   carry the user's token instead, and the chat cannot fall back to its own identity.
 # - The Entra app a2agw-chat-lab signs users in and gives access to nothing. It has no secret: it
 #   trusts the managed identity (federated credential).
 
@@ -37,16 +38,18 @@ locals {
   chat_otlp  = var.chat_enabled && local.otlp_on
   chat_users = var.chat_enabled ? setunion(var.chat_user_object_ids, [data.azuread_client_config.current.object_id]) : []
   chat_env = var.chat_enabled ? merge({
-    AZURE_CLIENT_ID   = azurerm_user_assigned_identity.chat[0].client_id
-    CHAT_PUBLIC_URL   = local.chat_url
-    A2A_GATEWAY_URL   = local.public_url
-    A2A_GATEWAY_SCOPE = "api://${azuread_application.gateway.client_id}/.default"
-    MODEL_ENDPOINT    = "https://${var.model.account}.openai.azure.com/openai/v1/"
-    MODEL_DEPLOYMENT  = var.model.deployment
-    SIGN_IN_TENANT_ID = local.tenant_id
-    SIGN_IN_CLIENT_ID = azuread_application.chat[0].client_id
-    OTEL_SERVICE_NAME = local.chat_app
-  }, local.otlp_on ? { OTEL_EXPORTER_OTLP_ENDPOINT = var.otlp_endpoint } : {}) : {}
+    AZURE_CLIENT_ID                                  = azurerm_user_assigned_identity.chat[0].client_id
+    CHAT_PUBLIC_URL                                  = local.chat_url
+    A2A_GATEWAY_URL                                  = local.public_url
+    A2A_GATEWAY_SCOPE                                = "api://${azuread_application.gateway.client_id}/.default"
+    MODEL_ENDPOINT                                   = "https://${var.model.account}.openai.azure.com/openai/v1/"
+    MODEL_DEPLOYMENT                                 = var.model.deployment
+    SIGN_IN_TENANT_ID                                = local.tenant_id
+    SIGN_IN_CLIENT_ID                                = azuread_application.chat[0].client_id
+    OTEL_SERVICE_NAME                                = local.chat_app
+    }, local.otlp_on ? { OTEL_EXPORTER_OTLP_ENDPOINT = var.otlp_endpoint } : {}, var.user_identity_enabled ? {
+    A2A_GATEWAY_USER_SCOPE                           = "api://${azuread_application.gateway.client_id}/A2A.Access"
+  } : {}) : {}
 }
 
 # --- the application: calls the gateway and the model ----------------------------------------
@@ -61,7 +64,7 @@ resource "azurerm_user_assigned_identity" "chat" {
 
 # Which agents it may call is in the registry (allowed_callers), not here.
 resource "azuread_app_role_assignment" "chat_gateway" {
-  count               = local.chat_count
+  count               = var.chat_enabled && !var.user_identity_enabled ? 1 : 0
   app_role_id         = random_uuid.role["A2a.Agents"].result
   principal_object_id = azurerm_user_assigned_identity.chat[0].principal_id
   resource_object_id  = azuread_service_principal.gateway.object_id

@@ -7,6 +7,13 @@ Environment:
   MODEL_ENDPOINT       https://<account>.openai.azure.com/openai/v1/
   MODEL_DEPLOYMENT     chat model deployment name
   AZURE_CLIENT_ID      the agent's managed identity (unset: developer sign-in)
+
+User mode (ADR 0015), a separate deployment: set AGENT_AUDIENCE instead of PAYMENT_HOLD_TOKEN.
+  AGENT_AUDIENCE       audience of the user tokens the A2A Gateway sends
+  AGENT_CLIENT_ID      this agent's app registration; it trusts AZURE_CLIENT_ID
+  A2A_GATEWAY_CLIENT_ID  the only application that may act for users here
+  TENANT_ID            Entra tenant
+  MCP_GATEWAY_SCOPE    api://<mcp gateway app>/Mcp.Access (delegated)
 """
 
 from __future__ import annotations
@@ -17,11 +24,13 @@ import hmac
 import logging
 import os
 
+import jwt
 from a2a.helpers.proto_helpers import new_data_part, new_task, new_text_message, new_text_part
 from a2a.server.agent_execution import AgentExecutor, RequestContext
 from a2a.server.events.event_queue import EventQueue
 from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes.agent_card_routes import create_agent_card_routes
+from a2a.server.routes.common import ServerCallContextBuilder
 from a2a.server.routes.jsonrpc_routes import create_jsonrpc_routes
 from a2a.server.tasks import InMemoryTaskStore, TaskUpdater
 from a2a.types import (
@@ -39,8 +48,19 @@ from starlette.requests import Request
 from starlette.responses import JSONResponse
 from starlette.types import ASGIApp, Receive, Scope, Send
 
-from payment_hold.analyst import Analyst, AnalystError, payment_ids
+from payment_hold.analyst import Analyst, AnalystError, ConnectTools, payment_ids
 from payment_hold.tools import mcp_gateway_tools, token_provider
+from payment_hold.user import (
+    ACTING_FOR,
+    EXCHANGE_SCOPE,
+    STATE_CALLER,
+    KeyFor,
+    RequireUser,
+    TokenRules,
+    UserContextBuilder,
+    entra_exchange,
+    user_tools,
+)
 
 log = logging.getLogger("payment_hold")
 
@@ -122,6 +142,7 @@ class PaymentHoldExecutor(AgentExecutor):
         headers = context.call_context.state.get("headers", {})
         trace = {k: headers[k] for k in ("traceparent", "tracestate") if k in headers}
         try:
+            ACTING_FOR.set(context.call_context.state.get(STATE_CALLER))
             async with asyncio.timeout(self._deadline):
                 analysis = await self._analyst.analyse(ids[0], self._question(context), trace)
         except AnalystError as exc:
@@ -176,6 +197,17 @@ class RequireBearer:
 
 
 def create_app(url: str, analyst: Analyst, token: str) -> RequireBearer:
+    return RequireBearer(_a2a_app(url, analyst), token)
+
+
+def create_user_app(url: str, analyst: Analyst, rules: TokenRules, key_for: KeyFor) -> RequireUser:
+    """User mode: tasks belong to the user of the token, tools run on the user's behalf."""
+    return RequireUser(_a2a_app(url, analyst, UserContextBuilder()), rules, key_for)
+
+
+def _a2a_app(
+    url: str, analyst: Analyst, context_builder: ServerCallContextBuilder | None = None
+) -> Starlette:
     card = make_card(url)
     handler = DefaultRequestHandler(
         agent_executor=PaymentHoldExecutor(analyst),
@@ -184,12 +216,14 @@ def create_app(url: str, analyst: Analyst, token: str) -> RequireBearer:
     )
     routes = [
         *create_agent_card_routes(card),
-        *create_jsonrpc_routes(handler, rpc_url="/", enable_v0_3_compat=True),
+        *create_jsonrpc_routes(
+            handler, rpc_url="/", context_builder=context_builder, enable_v0_3_compat=True
+        ),
     ]
-    return RequireBearer(Starlette(routes=routes), token)
+    return Starlette(routes=routes)
 
 
-def analyst_from_env() -> Analyst:
+def analyst_from_env(tools: ConnectTools | None = None) -> Analyst:
     env = os.environ
     client_id = env.get("AZURE_CLIENT_ID")
     model = AsyncOpenAI(
@@ -198,10 +232,30 @@ def analyst_from_env() -> Analyst:
         timeout=30.0,
         max_retries=1,
     )
-    tools = mcp_gateway_tools(
+    tools = tools or mcp_gateway_tools(
         env["MCP_GATEWAY_URL"], token_provider(env["MCP_GATEWAY_SCOPE"], client_id)
     )
     return Analyst(model, env["MODEL_DEPLOYMENT"], tools)
+
+
+def app_from_env(url: str) -> ASGIApp:
+    env = os.environ
+    if not env.get("AGENT_AUDIENCE"):
+        return create_app(url, analyst_from_env(), env.get("PAYMENT_HOLD_TOKEN", ""))
+    authority = f"https://login.microsoftonline.com/{env['TENANT_ID']}"
+    keys = jwt.PyJWKClient(f"{authority}/discovery/v2.0/keys", timeout=10)
+    exchange = entra_exchange(
+        token_url=f"{authority}/oauth2/v2.0/token",
+        client_id=env["AGENT_CLIENT_ID"],
+        scope=env["MCP_GATEWAY_SCOPE"],
+        client_assertion=token_provider(EXCHANGE_SCOPE, env["AZURE_CLIENT_ID"]),
+    )
+    return create_user_app(
+        url,
+        analyst_from_env(user_tools(env["MCP_GATEWAY_URL"], exchange)),
+        TokenRules(f"{authority}/v2.0", env["AGENT_AUDIENCE"], env["A2A_GATEWAY_CLIENT_ID"]),
+        lambda token: keys.get_signing_key_from_jwt(token).key,
+    )
 
 
 def main() -> None:
@@ -216,8 +270,7 @@ def main() -> None:
     for noisy in ("httpx", "httpx2", "openai", "mcp", "azure"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     url = args.url or f"http://127.0.0.1:{args.port}/"
-    app = create_app(url, analyst_from_env(), os.environ.get("PAYMENT_HOLD_TOKEN", ""))
-    uvicorn.run(app, host=args.host, port=args.port)
+    uvicorn.run(app_from_env(url), host=args.host, port=args.port)
 
 
 if __name__ == "__main__":

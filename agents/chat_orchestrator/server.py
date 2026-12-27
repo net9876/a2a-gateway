@@ -3,7 +3,9 @@
 Environment:
   CHAT_PUBLIC_URL      address in the browser, e.g. https://<app>.<environment domain>
   A2A_GATEWAY_URL      https://<a2a gateway>
-  A2A_GATEWAY_SCOPE    api://<a2a gateway app>/.default
+  A2A_GATEWAY_SCOPE    api://<a2a gateway app>/.default (calls as the orchestrator itself)
+  A2A_GATEWAY_USER_SCOPE   api://<a2a gateway app>/A2A.Access: calls for the signed-in user
+                       instead, never as the orchestrator (ADR 0015)
   MODEL_ENDPOINT       https://<account>.openai.azure.com/openai/v1/
   MODEL_DEPLOYMENT     chat model deployment name
   AZURE_CLIENT_ID      the orchestrator's managed identity (unset: developer sign-in)
@@ -44,7 +46,7 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from chat_orchestrator import dialogue, tracing
 from chat_orchestrator.dialogue import Conversation, Orchestrator
-from chat_orchestrator.gateway import GatewayClient, TokenProvider
+from chat_orchestrator.gateway import USER_TOKEN, GatewayClient, TokenProvider, user_token
 from chat_orchestrator.planner import Planner
 from chat_orchestrator.sessions import Session, Sessions, TurnLimit
 from chat_orchestrator.sign_in import EntraSignIn, LocalSignIn, SignIn, SignInError
@@ -258,10 +260,14 @@ class Chat:
             return _error(429, "too_many_turns")
         prepare()
         chat.stage = "finding"
-        task = asyncio.create_task(self._orchestrator.run(chat))
+        task = asyncio.create_task(self._run(chat, session.user.token))
         self._running.add(task)
         task.add_done_callback(self._running.discard)
         return JSONResponse(chat.view(), status_code=202)
+
+    async def _run(self, chat: Conversation, token: str | None) -> None:
+        USER_TOKEN.set(token)  # this task only: turns of other users have their own
+        await self._orchestrator.run(chat)
 
     # ---- app -----------------------------------------------------------------------------
 
@@ -340,6 +346,9 @@ def app_from_env(env: Mapping[str, str]) -> Starlette:
         raise ValueError(f"{', '.join(dev)}: only for a chat on localhost")
     if not local and not public_url.startswith("https://"):
         raise ValueError("CHAT_PUBLIC_URL must be https")
+    user_scope = env.get("A2A_GATEWAY_USER_SCOPE") or None
+    if user_scope and dev:
+        raise ValueError(f"A2A_GATEWAY_USER_SCOPE needs real sign-in, not {', '.join(dev)}")
     tokens = _azure_tokens(env.get("AZURE_CLIENT_ID"))
 
     def provider(scope: str) -> TokenProvider:
@@ -355,7 +364,10 @@ def app_from_env(env: Mapping[str, str]) -> Starlette:
         LocalSignIn()
         if env.get("CHAT_LOCAL_USER")
         else EntraSignIn(
-            env["SIGN_IN_TENANT_ID"], env["SIGN_IN_CLIENT_ID"], lambda: tokens(EXCHANGE_SCOPE)
+            env["SIGN_IN_TENANT_ID"],
+            env["SIGN_IN_CLIENT_ID"],
+            lambda: tokens(EXCHANGE_SCOPE),
+            user_scope,
         )
     )
     http = httpx.AsyncClient(
@@ -363,7 +375,11 @@ def app_from_env(env: Mapping[str, str]) -> Starlette:
     )
     gateway = GatewayClient(
         env["A2A_GATEWAY_URL"],
-        dev_token if env.get("A2A_GATEWAY_DEV_TOKEN") else provider(env["A2A_GATEWAY_SCOPE"]),
+        user_token
+        if user_scope
+        else dev_token
+        if env.get("A2A_GATEWAY_DEV_TOKEN")
+        else provider(env["A2A_GATEWAY_SCOPE"]),
         http,
         trace_headers=tracing.headers,
     )

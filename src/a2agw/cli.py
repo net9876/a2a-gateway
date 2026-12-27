@@ -28,6 +28,21 @@ def _serve(args: argparse.Namespace) -> int:
     return 0
 
 
+def _delegation_public_key() -> int:
+    """What the MCP gateway needs to check this gateway's limits (ADR 0015)."""
+    from a2agw.identity.on_behalf_of import DelegationSigner
+
+    settings = Settings()
+    if settings.delegation_key is None:
+        print("set A2AGW_DELEGATION_KEY", file=sys.stderr)
+        return 1
+    signer = DelegationSigner(
+        settings.delegation_key.get_secret_value(), key_id=settings.delegation_key_id, issuer=""
+    )
+    print(json.dumps({settings.delegation_key_id: signer.public_key()}))
+    return 0
+
+
 def _validate(_args: argparse.Namespace) -> int:
     try:
         reg = load_registry(Settings().registry_dir)
@@ -308,6 +323,8 @@ def main(argv: list[str] | None = None) -> int:
     sub.add_parser("validate", help="validate registry manifests")
     pin = sub.add_parser("pin", help="fetch an agent's card and print its pin (REG-006)")
     pin.add_argument("alias")
+    key = sub.add_parser("delegation-key", help="signing key of A2A-Gateway-Delegation (ADR 0015)")
+    key.add_argument("action", choices=["public"], help="print {key ID: public key}")
     db = sub.add_parser("db", help="database commands")
     dba = db.add_subparsers(dest="action", required=True)
     dba.add_parser("upgrade", help="run the migrations")
@@ -361,6 +378,8 @@ def main(argv: list[str] | None = None) -> int:
         return _serve(args)
     if args.cmd == "validate":
         return _validate(args)
+    if args.cmd == "delegation-key":
+        return _delegation_public_key()
     if args.cmd == "db":
         if args.action == "downgrade":
             return asyncio.run(_db_downgrade(args.revision))

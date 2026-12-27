@@ -72,6 +72,8 @@ def registry_data(registry: Registry) -> dict[str, Any]:
                 "owner": a.owner,
                 "allowed_callers": sorted(a.allowed_callers),
                 "allowed_roles": sorted(a.allowed_roles),
+                "user_roles": sorted(a.user_roles),
+                "user_required": a.credential.type == "obo",
             }
             for a in registry.agents.values()
         }

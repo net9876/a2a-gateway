@@ -1,14 +1,16 @@
 """Entra ID access-token validation (IDN-001, IDN-002, IDN-004, IDN-005).
 
-Ported from MCP Gateway ``src/mcpgw/identity/tokens.py`` (ADR 0016 there), reduced to two
-caller kinds for R1:
+Ported from MCP Gateway ``src/mcpgw/identity/tokens.py`` (ADR 0016 there):
 
 * **agent**: client-credentials (app-only) token, no ``scp``. The calling application
   (``azp``, or ``appid`` on v1-shaped claims) must be a registered caller.
 * **user**: delegated token whose ``scp`` carries the gateway's user scope, issued to a
   registered host application (``user_client_ids``).
+* **agent_for_user**: such a token issued to a registered caller that acts for users
+  (``on_behalf_of``, ADR 0015). Policy checks both the caller and the user. Such a caller is
+  refused without a user, so a delegated call never turns into the caller's own.
 
-The raw token never leaves ``verify``: it is not logged, audited or returned (IDN-004).
+The raw token is not part of the principal: it is not logged, audited or returned (IDN-004).
 """
 
 from __future__ import annotations
@@ -119,14 +121,17 @@ class EntraTokenVerifier:
         user_client_ids: list[str] | None = None,
         user_scope: str = "A2A.Access",
         leeway_seconds: int = 60,
+        delegated_callers: Callable[[], frozenset[str]] = frozenset[str],
     ) -> None:
-        """``callers`` returns the registered callers as ``{client_id: caller name}``."""
+        """``callers`` returns the registered callers as ``{client_id: caller name}``;
+        ``delegated_callers`` the names of those that act for users, and only for users."""
         if not audiences:
             raise ValueError("at least one accepted audience is required")
         self._jwks = jwks
         self._issuer = issuer
         self._audiences = audiences
         self._callers = callers
+        self._delegated = delegated_callers
         self._user_clients = frozenset(user_client_ids or ())
         self._user_scope = user_scope
         self._leeway = leeway_seconds
@@ -183,6 +188,8 @@ class EntraTokenVerifier:
             caller = self._callers().get(client_id)
             if caller is None:
                 raise AuthError(AuthFailure("unknown_caller", client_id))
+            if caller in self._delegated():
+                raise AuthError(AuthFailure("user_required", client_id))
             kind = "agent"
         else:
             scopes = scp.split() if isinstance(scp, str) else []
@@ -191,15 +198,31 @@ class EntraTokenVerifier:
             oid = claims.get("oid")
             if not isinstance(oid, str) or not oid:
                 raise AuthError(AuthFailure("missing_user", client_id))
-            if client_id not in self._user_clients:
+            caller = self._callers().get(client_id)
+            if caller is not None:
+                if caller not in self._delegated():
+                    raise AuthError(AuthFailure("caller_not_delegated", client_id))
+                kind = "agent_for_user"
+            elif client_id in self._user_clients:
+                kind = "user"
+            else:
                 raise AuthError(AuthFailure("unknown_client", client_id))
-            kind = "user"
             user_id = oid
 
         roles_claim = claims.get("roles", [])
         roles: frozenset[str] = frozenset()
         if isinstance(roles_claim, list):
             roles = frozenset(r for r in cast(list[object], roles_claim) if isinstance(r, str))
+        tid = claims.get("tid")
+        tenant = tid if isinstance(tid, str) and tid else None
+        if kind == "agent_for_user" and tenant is None:
+            raise AuthError(AuthFailure("missing_tenant", client_id))
         return Principal(
-            kind=kind, client_id=client_id, caller=caller, user_id=user_id, roles=roles
+            kind=kind,
+            client_id=client_id,
+            caller=caller,
+            user_id=user_id,
+            roles=roles,
+            tenant_id=tenant,
+            expires_at=float(claims["exp"]),
         )

@@ -68,6 +68,8 @@ uv run python scripts/demo_client.py echo-legacy "hello" --raw03     # raw 0.3 r
 
 ### Chat
 
+Calls for the signed-in user, down to the single payment record: [user identity](docs/user-identity.md), [ADR 0015](docs/adr/0015-user-identity-end-to-end.md). Off by default, not in the lab yet.
+
 A chat page whose model finds and chooses the agent through the gateway ([chat orchestrator](docs/chat-orchestrator.md), [ADR 0013](docs/adr/0013-chat-orchestrator.md)). Offline, in one process, with a stand-in for the model (the lab runs it with a real one since 2026-12-27):
 
 ```bash

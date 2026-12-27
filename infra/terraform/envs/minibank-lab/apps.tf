@@ -8,7 +8,7 @@ locals {
     }, var.chat_enabled ? {
     A2AGW_CALLER_LAB_CHAT_ORCHESTRATOR_CLIENT_ID = azurerm_user_assigned_identity.chat[0].client_id
   } : {})
-  gateway_env = merge(local.callers_env, {
+  gateway_env = merge(local.callers_env, local.gateway_user_env, {
     A2AGW_PUBLIC_URL                = local.public_url
     A2AGW_TENANT_ID                 = local.tenant_id
     A2AGW_AUDIENCES                 = jsonencode([azuread_application.gateway.client_id, "api://${azuread_application.gateway.client_id}"])
@@ -57,6 +57,16 @@ resource "azurerm_container_app" "gateway" {
     name                = "payment-hold-token"
     key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/payment-hold-token"
     identity            = azurerm_user_assigned_identity.gateway.id
+  }
+
+  # Signs the limits sent with a user's identity (ADR 0015).
+  dynamic "secret" {
+    for_each = var.user_identity_enabled ? [1] : []
+    content {
+      name                = "delegation-key"
+      key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/delegation-key"
+      identity            = azurerm_user_assigned_identity.gateway.id
+    }
   }
 
   dynamic "secret" {
@@ -109,6 +119,13 @@ resource "azurerm_container_app" "gateway" {
       env {
         name        = "PAYMENT_HOLD_TOKEN"
         secret_name = "payment-hold-token"
+      }
+      dynamic "env" {
+        for_each = var.user_identity_enabled ? [1] : []
+        content {
+          name        = "A2AGW_DELEGATION_KEY"
+          secret_name = "delegation-key"
+        }
       }
       dynamic "env" {
         for_each = local.otlp_on ? [1] : []
