@@ -30,9 +30,17 @@ class AllowListPolicy:
         if agent.get("state") != "approved":
             return Decision(False, "a2agw.agent_not_approved", f"agent is {agent.get('state')}")
         p = cast(dict[str, Any], request.get("principal", {}))
-        if p.get("kind") == "agent" and p.get("caller") in agent.get("allowed_callers", []):
+        if agent.get("user_required") and not p.get("user_id"):
+            return Decision(False, "a2agw.user_required", "agent is only for a signed-in user")
+        kind, roles = p.get("kind"), set(cast(list[str], p.get("roles", [])))
+        caller_allowed = p.get("caller") in agent.get("allowed_callers", [])
+        if kind == "agent_for_user":  # intersection: the caller AND the user (ADR 0015)
+            if caller_allowed and roles & set(agent.get("user_roles", [])):
+                return Decision(True, "a2agw.allow", "caller_and_user_allowed")
+            return Decision(False, "a2agw.not_allowed", "caller is not allowed to call this agent")
+        if kind == "agent" and caller_allowed:
             return Decision(True, "a2agw.allow", "caller_allowed")
-        if set(cast(list[str], p.get("roles", []))) & set(agent.get("allowed_roles", [])):
+        if roles & set(agent.get("allowed_roles", [])):
             return Decision(True, "a2agw.allow", "role_allowed")
         return Decision(False, "a2agw.not_allowed", "caller is not allowed to call this agent")
 

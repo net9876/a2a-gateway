@@ -61,6 +61,7 @@ resource "azurerm_role_assignment" "deploy_apps" {
     { (azurerm_container_app.payment_hold.name) = azurerm_container_app.payment_hold.id },
     { for k, app in azurerm_container_app.echo : k => app.id },
     { for app in azurerm_container_app.chat : local.chat_app => app.id },
+    { for app in azurerm_container_app.payment_hold_user : local.payment_hold_user_app => app.id },
   )
   scope                = each.value
   role_definition_name = "Contributor"
@@ -86,6 +87,14 @@ resource "azurerm_role_assignment" "deploy_payment_hold_identity" {
 resource "azurerm_role_assignment" "deploy_chat_identity" {
   count                = var.chat_enabled ? 1 : 0
   scope                = azurerm_user_assigned_identity.chat[0].id
+  role_definition_name = "Managed Identity Operator"
+  principal_id         = azuread_service_principal.deploy.object_id
+  principal_type       = "ServicePrincipal"
+}
+
+resource "azurerm_role_assignment" "deploy_payment_hold_user_identity" {
+  count                = local.user_count
+  scope                = azurerm_user_assigned_identity.payment_hold_user[0].id
   role_definition_name = "Managed Identity Operator"
   principal_id         = azuread_service_principal.deploy.object_id
   principal_type       = "ServicePrincipal"

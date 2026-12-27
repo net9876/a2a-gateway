@@ -32,6 +32,7 @@ class AuditEvent:
     caller: str | None = None
     client_id: str | None = None
     user_id: str | None = None
+    tenant_id: str | None = None
     alias: str | None = None
     method: str | None = None
     binding: str | None = None
@@ -71,6 +72,7 @@ class AuditEvent:
             self.caller = principal.caller
             self.client_id = principal.client_id
             self.user_id = principal.user_id
+            self.tenant_id = principal.tenant_id if principal.user_id else None
         return self
 
     def to_json(self) -> str:

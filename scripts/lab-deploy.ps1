@@ -44,6 +44,15 @@ if ($has -eq '0') {
   Write-Host 'payment-hold-token stored (new)'
 } else { Write-Host 'payment-hold-token present (kept)' }
 
+$users = Select-String -Path (Join-Path $TfDir 'terraform.tfvars') -Pattern '^\s*user_identity_enabled\s*=\s*true' -Quiet
+if ($users) {  # signs A2A-Gateway-Delegation (ADR 0015): an Ed25519 seed is 32 random bytes
+  $has = az keyvault secret list --vault-name $vault --query "[?name=='delegation-key'] | length(@)" -o tsv
+  if ($has -eq '0') {
+    Set-VaultSecret $vault 'delegation-key' (New-RandomKey)
+    Write-Host 'delegation-key stored (new); its public key goes to MCP Gateway (docs/user-identity.md)'
+  } else { Write-Host 'delegation-key present (kept)' }
+}
+
 Write-Host '== 3/4 images'
 $acr = terraform "-chdir=$TfDir" output -raw acr_name
 $running = $null  # az fails (stops the script) when the app does not exist yet

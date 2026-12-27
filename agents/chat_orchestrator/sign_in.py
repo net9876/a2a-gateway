@@ -1,7 +1,9 @@
 """Who is chatting. Entra sign-in (authorization code with PKCE, by MSAL) in the server.
 
-The user's sign-in only opens the chat. It is never sent to the gateway or an agent: calls go out
-under the orchestrator's own identity (IDN-003), so the gateway sees the application, not the user.
+By default the sign-in only opens the chat, and calls go out under the orchestrator's own identity.
+With ``scope`` (ADR 0015) the sign-in also gets a token for the A2A Gateway, for this user. It stays
+in the server, in that user's session, is sent to the gateway only and is never replaced by the
+orchestrator's own token.
 The app registration has no secret: it trusts the container's managed identity (federated
 credential), whose token is the client assertion.
 """
@@ -10,7 +12,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field, replace
 from typing import Any, Protocol, cast
 
 
@@ -18,6 +20,9 @@ from typing import Any, Protocol, cast
 class User:
     id: str
     name: str
+    token: str | None = field(default=None, repr=False)
+    """The user's token for the A2A Gateway, when calls go out for the user."""
+    token_seconds: float | None = None
 
 
 class SignInError(Exception):
@@ -33,10 +38,13 @@ class SignIn(Protocol):
 
 
 class EntraSignIn:
-    def __init__(self, tenant_id: str, client_id: str, assertion: Callable[[], str]) -> None:
+    def __init__(
+        self, tenant_id: str, client_id: str, assertion: Callable[[], str], scope: str | None = None
+    ) -> None:
         self._tenant = tenant_id
         self._client_id = client_id
         self._assertion = assertion
+        self._scope = scope
 
     def _app(self) -> Any:
         import msal
@@ -52,7 +60,9 @@ class EntraSignIn:
     async def begin(self, redirect_uri: str) -> tuple[str, str, dict[str, Any]]:
         def start() -> dict[str, Any]:
             return self._app().initiate_auth_code_flow(
-                [], redirect_uri=redirect_uri, response_mode="query"
+                [self._scope] if self._scope else [],
+                redirect_uri=redirect_uri,
+                response_mode="query",
             )
 
         flow = await asyncio.to_thread(start)
@@ -69,7 +79,13 @@ class EntraSignIn:
             result = await asyncio.to_thread(redeem)
         except (ValueError, RuntimeError) as exc:
             raise SignInError("sign-in was not valid") from exc
-        return user_from_claims(result.get("id_token_claims"), self._tenant)
+        user = user_from_claims(result.get("id_token_claims"), self._tenant)
+        if self._scope is None:
+            return user
+        token, seconds = result.get("access_token"), result.get("expires_in")
+        if not isinstance(token, str) or not token or not isinstance(seconds, int | float):
+            raise SignInError("no token for the gateway")
+        return replace(user, token=token, token_seconds=float(seconds))
 
 
 def user_from_claims(claims: object, tenant_id: str) -> User:

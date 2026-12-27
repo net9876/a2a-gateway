@@ -1,0 +1,6 @@
+# The chat acting for the user who signed in (ADR 0015). Its client is the chat's sign-in app,
+# not the managed identity of lab-chat-orchestrator, and it is accepted only with a user.
+name: lab-chat-user
+description: Chat orchestrator on behalf of its signed-in user.
+client_id_env: A2AGW_CALLER_LAB_CHAT_USER_CLIENT_ID
+on_behalf_of: true

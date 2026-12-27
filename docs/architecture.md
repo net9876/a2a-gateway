@@ -69,6 +69,7 @@ The dispatcher returns the result in the inbound version's wire shape; the clien
 - **D12. HTTP+JSON is a second door to the same room** (ADR 0010). Its routes run the same authentication, policy, chain, size and traffic checks, then the SDK's REST dispatcher calls the same `RoutingRequestHandler`.
 - **D13. Secrets and card numbers stop at the gateway** (ADR 0012). Messages are scanned after the ownership check and before the grant check; responses are scanned event by event. Content is still never an authorization input (AUZ-004).
 - **D14. The registry keeps verified cards and checks them in the background** (ADR 0014). `GET /agents` answers from them without calling an agent. A changed card blocks the agent on every replica; an unreachable agent is only retried. Calls still verify the card themselves.
+- **D15. A user's identity travels as exchanged tokens plus signed limits** (ADR 0015). Each hop gets a token of its own audience; the service that holds the record decides on the user. No fallback to app-only. Operations: `docs/user-identity.md`.
 
 ## 5. Deployment (M4, ADR 0006)
 

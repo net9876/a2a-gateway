@@ -4,8 +4,10 @@
 
 locals {
   app_roles = {
-    "A2a.Agents" = "Call agents through the gateway (registered callers only)"
-    "A2a.Admin"  = "Administer the gateway (/admin/v1)"
+    "A2a.Agents"   = { description = "Call agents through the gateway (registered callers only)", members = ["Application"] }
+    "A2a.Admin"    = { description = "Administer the gateway (/admin/v1)", members = ["Application"] }
+    "A2a.Users"    = { description = "Sign in through a registered application; opens no agent (ADR 0015)", members = ["User"] }
+    "A2a.Payments" = { description = "Ask the payment agent, as a signed-in user (ADR 0015)", members = ["User"] }
   }
   callers = {
     "a2agw-orchestrator-lab" = { roles = ["A2a.Agents"], purpose = "Lab caller: tests/test_deployed.py and examples." }
@@ -28,13 +30,24 @@ resource "azuread_application" "gateway" {
 
   api {
     requested_access_token_version = 2
+
+    # ADR 0015: held by a registered application for a signed-in user. Pre-authorized in
+    # user_identity.tf; nobody else can get it without an administrator.
+    oauth2_permission_scope {
+      id                         = random_uuid.gateway_user_scope.result
+      value                      = "A2A.Access"
+      type                       = "Admin"
+      enabled                    = true
+      admin_consent_display_name = "Call agents for the user"
+      admin_consent_description  = "Lets a registered application call agents through the A2A Gateway for the signed-in user."
+    }
   }
 
   dynamic "app_role" {
     for_each = local.app_roles
     content {
-      allowed_member_types = ["Application"]
-      description          = app_role.value
+      allowed_member_types = app_role.value.members
+      description          = app_role.value.description
       display_name         = app_role.key
       id                   = random_uuid.role[app_role.key].result
       value                = app_role.key

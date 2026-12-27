@@ -32,6 +32,13 @@ from a2agw.dataplane.revalidate import CardChecker, MemoryCards, SqlCards
 from a2agw.dataplane.routes import Gateway, GatewayContextBuilder
 from a2agw.grants.enforce import ENFORCEMENT_POINT, GrantEnforcer
 from a2agw.grants.signed import Signer, Trust
+from a2agw.identity.on_behalf_of import (
+    DelegationSigner,
+    EntraOnBehalfOf,
+    TokenExchanger,
+    UserIdentity,
+    managed_identity_assertion,
+)
 from a2agw.identity.tokens import (
     EntraTokenVerifier,
     JwksCache,
@@ -82,7 +89,35 @@ def build_verifier(
         callers=callers,
         user_client_ids=settings.user_client_ids,
         user_scope=settings.user_scope,
+        delegated_callers=lambda: frozenset(
+            c.name for c in registry().callers.values() if c.on_behalf_of
+        ),
     )
+
+
+def build_user_identity(
+    settings: Settings, registry: Callable[[], Registry], exchanger: TokenExchanger | None = None
+) -> UserIdentity:
+    if exchanger is None and settings.obo_client_id:
+        if not settings.tenant_id:
+            raise ValueError("A2AGW_OBO_CLIENT_ID needs A2AGW_TENANT_ID")
+        host = "https://login.microsoftonline.com"
+        exchanger = EntraOnBehalfOf(
+            token_url=f"{host}/{settings.tenant_id}/oauth2/v2.0/token",
+            client_id=settings.obo_client_id,
+            client_assertion=managed_identity_assertion(settings.azure_client_id),
+            audiences=settings.obo_audiences,
+        )
+    signer = (
+        DelegationSigner(
+            settings.delegation_key.get_secret_value(),
+            key_id=settings.delegation_key_id,
+            issuer=settings.delegation_issuer or settings.public_url,
+        )
+        if settings.delegation_key is not None
+        else None
+    )
+    return UserIdentity(registry, exchanger=exchanger, signer=signer)
 
 
 def build_enforcer(settings: Settings) -> GrantEnforcer | None:
@@ -103,6 +138,7 @@ def create_app(
     audit: AuditSink = log_sink,
     policy: AccessPolicy | None = None,
     ownership: OwnershipStore | None = None,
+    token_exchanger: TokenExchanger | None = None,
 ) -> Starlette:
     settings = settings or Settings()
     engine = (
@@ -177,6 +213,7 @@ def create_app(
         rest=RestDispatcher(handler, context_builder),  # PROTO-006
         audit=audit,
         signer=signer,
+        user_identity=build_user_identity(settings, lambda: catalog.registry, token_exchanger),
         admission=admission,
         limits=limits,
         max_request_bytes=settings.max_request_bytes,

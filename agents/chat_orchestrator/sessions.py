@@ -52,7 +52,9 @@ class Sessions:
         while len(self._sessions) >= MAX_SESSIONS:
             self._sessions.popitem(last=False)
         token = secrets.token_urlsafe(32)
-        self._sessions[_key(token)] = Session(user, now + SESSION_SECONDS)
+        # A session that calls the gateway for the user ends with the user's token (ADR 0015).
+        seconds = min(SESSION_SECONDS, user.token_seconds or SESSION_SECONDS)
+        self._sessions[_key(token)] = Session(user, now + seconds)
         return token
 
     def get(self, token: str | None) -> Session | None:

@@ -12,6 +12,7 @@ import asyncio
 import json
 import uuid
 from collections.abc import Awaitable, Callable
+from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
@@ -23,6 +24,18 @@ TokenProvider = Callable[[], Awaitable[str]]
 TraceHeaders = Callable[[], dict[str, str]]
 Sent = Literal["no", "unknown", "yes"]
 """Did the agent get the message? ``unknown``: the connection broke or timed out."""
+
+# The user's gateway token for the turn that is running, set by the server from the session.
+USER_TOKEN: ContextVar[str | None] = ContextVar("chat_user_token", default=None)
+
+
+async def user_token() -> str:
+    """Token provider for calls on behalf of the user (ADR 0015). No user, no call."""
+    token = USER_TOKEN.get()
+    if token is None:
+        raise RuntimeError("no user token for this turn")
+    return token
+
 
 MAX_ANSWER_CHARS = 8000
 MAX_EVIDENCE_ITEMS = 20
@@ -149,6 +162,8 @@ def _http_error(resp: httpx.Response) -> GatewayError:
         return GatewayError("rate_limited", "no", _retry_after(resp))
     if resp.status_code in (400, 403, 413):
         return GatewayError("refused", "no")
+    if error == "user_token_unavailable":  # ADR 0015: refused before the agent was called
+        return GatewayError("gateway_sign_in", "no")
     if isinstance(error, str) and error in _BEFORE_AGENT:
         return GatewayError("agent_unavailable", "no")
     # For example a 502/504 of the ingress: the gateway may have passed the message on.

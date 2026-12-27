@@ -24,6 +24,13 @@ needs_opa = pytest.mark.skipif(not OPA_URL, reason="set A2AGW_TEST_OPA_URL to a 
 DATA = {
     "agents": {
         "echo": {"state": "approved", "allowed_callers": ["orch"], "allowed_roles": ["A2A.Echo"]},
+        "payments": {
+            "state": "approved",
+            "allowed_callers": ["orch"],
+            "allowed_roles": [],
+            "user_roles": ["Pay"],
+            "user_required": True,
+        },
         "old": {"state": "retired", "allowed_callers": ["orch"], "allowed_roles": []},
     }
 }
@@ -102,6 +109,10 @@ PRINCIPALS = [
     Principal(kind="agent", client_id="c3", caller="other", roles=frozenset({"A2A.Echo"})),
     Principal(kind="user", client_id="host", user_id="u1", roles=frozenset({"A2A.Echo"})),
     Principal(kind="user", client_id="host", user_id="u2", caller="orch"),
+    Principal("agent_for_user", "c1", "orch", "u1", frozenset({"Pay"}), "t"),
+    Principal("agent_for_user", "c1", "orch", "u1", frozenset({"A2A.Echo"}), "t"),
+    Principal("agent_for_user", "c2", "other", "u1", frozenset({"Pay", "A2A.Echo"}), "t"),
+    Principal("agent_for_user", "c1", "orch", None, frozenset({"Pay"}), "t"),
 ]
 
 
@@ -115,7 +126,9 @@ async def test_opa_and_allowlist_agree() -> None:
     await local.load_data(DATA)
     try:
         for p, action, alias in itertools.product(
-            PRINCIPALS, ["agent.call", "agent.discover", "agent.delete"], ["echo", "old", "nope"]
+            PRINCIPALS,
+            ["agent.call", "agent.discover", "agent.delete"],
+            ["echo", "payments", "old", "nope"],
         ):
             req = policy_input(p, action, alias, "r")  # type: ignore[arg-type]
             assert await opa.decide(req) == await local.decide(req), (p, action, alias)

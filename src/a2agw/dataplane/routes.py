@@ -44,6 +44,7 @@ from a2agw.dataplane.handler import (
     STATE_PRINCIPAL,
     STATE_REQUEST_ID,
 )
+from a2agw.identity.on_behalf_of import IdentityError, UserIdentity
 from a2agw.identity.principal import Principal
 from a2agw.identity.tokens import AuthError, EntraTokenVerifier
 from a2agw.policy.pdp import AccessPolicy, Action, Decision, policy_input, registry_data
@@ -74,6 +75,7 @@ class GatewayContextBuilder(ServerCallContextBuilder):
         outbound: dict[str, str] = {}
         if chain is not None and self._signer is not None:
             outbound[delegation.HEADER] = self._signer.encode(chain)
+        outbound.update(getattr(request.state, "identity_headers", {}))  # ADR 0015
         return ServerCallContext(
             state={
                 "headers": headers,
@@ -157,6 +159,7 @@ class Gateway:
     signer: ChainSigner
     admission: AdmissionStore
     limits: TrafficLimits
+    user_identity: UserIdentity
     max_request_bytes: int = 1024 * 1024
     max_delegation_depth: int = 4
     _policy_loaded: bool = False
@@ -175,7 +178,11 @@ class Gateway:
             )
             return _unauthorized()
         try:
-            return await self.verifier.verify(token.strip())
+            principal = await self.verifier.verify(token.strip())
+            if principal.user_id is not None:
+                # For the on-behalf-of exchange only (ADR 0015); never sent to an agent.
+                request.state.user_token = token.strip()
+            return principal
         except AuthError as e:
             self.audit(
                 AuditEvent(
@@ -362,11 +369,44 @@ class Gateway:
         request.state.principal, request.state.agent = principal, agent
         request.state.binding = binding.value
         try:
+            refused = await self._identify(request, principal, agent)
+            if refused is not None:
+                await release()
+                return refused
             response = await dispatch(request)
         except BaseException:
             await release()
             raise
         return _AfterResponse(response, release) if lease_id is not None else response
+
+    async def _identify(
+        self, request: Request, principal: Principal, agent: ResolvedAgent
+    ) -> Response | None:
+        """The user's token and signed limits for this call (ADR 0015), or a refusal: never a
+        call without them. Runs for every method, follow-ups on a task included."""
+        chain: Chain = request.state.chain
+        try:
+            request.state.identity_headers = await self.user_identity.headers(
+                principal,
+                getattr(request.state, "user_token", None),
+                agent.manifest,
+                chain_root=chain.root,
+                chain_expires=chain.expires,
+            )
+        except IdentityError as e:
+            self.audit(
+                AuditEvent(
+                    event="identity.unavailable",
+                    decision="error",
+                    reason=e.code,
+                    alias=agent.manifest.alias,
+                    request_id=request.state.request_id,
+                    root_id=chain.root,
+                    depth=chain.depth,
+                ).with_principal(principal)
+            )
+            return JSONResponse({"error": "user_token_unavailable"}, status_code=503)
+        return None
 
     async def _limit(
         self, request: Request, principal: Principal, alias: str

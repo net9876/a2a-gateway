@@ -28,6 +28,20 @@ class Settings(BaseSettings):
     user_scope: str = "A2A.Access"
     user_client_ids: list[str] = Field(default_factory=list)
 
+    # The user's identity on calls to agents with credential type obo (ADR 0015).
+    obo_client_id: str | None = None
+    """The gateway's app registration for on-behalf-of exchanges; it trusts the managed
+    identity ``azure_client_id``. Unset: agents with credential type obo are unavailable."""
+    obo_audiences: dict[str, str] = Field(default_factory=dict)
+    """API named in a manifest's ``credential.scope`` to its application ID URI in the tenant,
+    e.g. ``{"api://a2agw-payment-hold-user": "api://<client ID>"}``. Unlisted: as written."""
+    delegation_key: SecretStr | None = None
+    """Ed25519 private key (base64url of the 32-byte seed) for ``A2A-Gateway-Delegation``.
+    Its public key goes to the MCP gateway: ``a2agw delegation-key public``."""
+    delegation_key_id: str = "a2agw-1"
+    delegation_issuer: str | None = None
+    """``iss`` of the assertions; default: ``public_url``."""
+
     # Policy (AUZ-003). Unset: in-process allow-list with the same rules.
     opa_url: str | None = None
 

@@ -35,6 +35,7 @@ jobs:
       RG: ${{ vars.LAB_RESOURCE_GROUP }}
       ACR: ${{ vars.LAB_ACR }}
       CHAT: ${{ vars.LAB_CHAT }}
+      USER_IDENTITY: ${{ vars.LAB_USER_IDENTITY }}
       IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/deploy-lab.yml@refs/heads/main
       ISSUER: https://token.actions.githubusercontent.com
     steps:
@@ -120,6 +121,7 @@ jobs:
         run: |
           # The agent first: the new gateway image pins the card this one serves.
           az containerapp update -g "$RG" -n a2agw-payment-hold --container-name agent --image "$a2agw_payment_hold" -o none
+          [ "$USER_IDENTITY" != true ] || az containerapp update -g "$RG" -n a2agw-payment-hold-user --container-name agent --image "$a2agw_payment_hold" -o none
           az containerapp update -g "$RG" -n a2agw-gateway --container-name gateway --image "$a2agw" -o none
           for app in a2agw-echo a2agw-echo-legacy; do
             az containerapp update -g "$RG" -n "$app" --container-name agent --image "$a2agw_echo" -o none
@@ -129,9 +131,10 @@ jobs:
         run: |
           apps=(a2agw-gateway a2agw-echo a2agw-echo-legacy a2agw-payment-hold)
           [ "$CHAT" != true ] || apps+=(a2agw-chat)
+          [ "$USER_IDENTITY" != true ] || apps+=(a2agw-payment-hold-user)
           for app in "${apps[@]}"; do
             running="$(az containerapp show -g "$RG" -n "$app" --query 'properties.template.containers[0].image' -o tsv)"
-            case "$app" in a2agw-gateway) want="$a2agw";; a2agw-payment-hold) want="$a2agw_payment_hold";; a2agw-chat) want="$a2agw_chat";; *) want="$a2agw_echo";; esac
+            case "$app" in a2agw-gateway) want="$a2agw";; a2agw-payment-hold|a2agw-payment-hold-user) want="$a2agw_payment_hold";; a2agw-chat) want="$a2agw_chat";; *) want="$a2agw_echo";; esac
             test "$running" = "$want" || { echo "$app runs $running, want $want"; exit 1; }
           done
           # Until the switch the old revision answers: wait for the new one to be the only one.

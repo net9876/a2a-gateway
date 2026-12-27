@@ -6,6 +6,9 @@ model = { account = "<account>", resource_group = "<rg>", deployment = "gpt-4.1-
 # The chat orchestrator (ADR 0013): a new public app that spends model tokens. Off unless set.
 # chat_enabled         = true
 # chat_user_object_ids = ["<object ID of another user who may sign in>"]
+# Calls for the signed-in user (ADR 0015). First docs/user-identity.md: MCP Gateway goes along.
+# user_identity_enabled    = true
+# payments_user_object_ids = ["<object ID of a chat user>"]
 # otlp_endpoint   = "https://otlp-gateway-<region>.grafana.net/otlp"  # after the otlp-headers secret
 
 # gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix
