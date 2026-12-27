@@ -23,6 +23,8 @@ jobs:
             file: docker/echo-agent.Dockerfile
           - name: a2agw-payment-hold
             file: docker/payment-hold.Dockerfile
+          - name: a2agw-chat
+            file: docker/chat-orchestrator.Dockerfile
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4

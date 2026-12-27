@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Agent chat</title>
+<link rel="icon" href="data:,">
+<link rel="stylesheet" href="/static/chat.css">
+</head>
+<body>
+<header>
+  <h1>Agent chat</h1>
+  <span id="user"></span>
+  <button id="new" type="button" hidden>New chat</button>
+  <button id="logout" type="button" hidden>Sign out</button>
+</header>
+<main id="welcome" hidden>
+  <p id="welcome-text">Sign in to ask the agents of the MiniBank lab. The data is synthetic.</p>
+  <a class="primary" href="/login">Sign in</a>
+</main>
+<div id="app" hidden>
+  <nav id="chats" aria-label="Chats"></nav>
+  <main>
+    <div id="log" role="log" aria-live="polite"></div>
+    <div id="status" role="status"></div>
+    <div id="failure" role="alert" hidden></div>
+    <form id="form">
+      <label for="text" class="hidden">Message</label>
+      <textarea id="text" rows="2" maxlength="2000" placeholder="Ask a question" required></textarea>
+      <button class="primary" id="send">Send</button>
+    </form>
+  </main>
+</div>
+<script src="/static/chat.js"></script>
+</body>
+</html>

@@ -25,4 +25,4 @@ def test_lab_registry_is_valid_and_pinned() -> None:
         manifest = registry.agents[alias]
         card = agent_card_to_dict(make_card(manifest.endpoint, legacy=legacy))
         assert manifest.card_sha256 == card_pin(card), alias
-    assert set(registry.callers) == {"lab-orchestrator", "lab-admin"}
+    assert set(registry.callers) == {"lab-orchestrator", "lab-chat-orchestrator", "lab-admin"}

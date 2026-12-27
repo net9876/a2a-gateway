@@ -3,6 +3,9 @@ mcp_lab_suffix    = "<suffix of cae-mcpgw-*, acrmcpgw*, psql-mcpgw-*>"
 allowed_ip_ranges = []
 # Existing Azure AI account the payment-hold agent calls (ADR 0007)
 model = { account = "<account>", resource_group = "<rg>", deployment = "gpt-4.1-mini" }
+# The chat orchestrator (ADR 0013): a new public app that spends model tokens. Off unless set.
+# chat_enabled         = true
+# chat_user_object_ids = ["<object ID of another user who may sign in>"]
 # otlp_endpoint   = "https://otlp-gateway-<region>.grafana.net/otlp"  # after the otlp-headers secret
 
 # gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix

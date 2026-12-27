@@ -1,0 +1,5 @@
+# The chat orchestrator (container app a2agw-chat, ADR 0013). It calls as its managed identity:
+# no secret exists. Client ID set by Terraform in the gateway's environment.
+name: lab-chat-orchestrator
+description: Chat orchestrator with a sign-in page; a model chooses the agent.
+client_id_env: A2AGW_CALLER_LAB_CHAT_ORCHESTRATOR_CLIENT_ID
