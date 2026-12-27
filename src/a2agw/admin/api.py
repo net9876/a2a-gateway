@@ -9,6 +9,7 @@ Approval stays in Git (owner decision 2026-12-15): this API can only apply what 
 merged into the gateway's ``registry/``, and switch agents or callers off and on again.
 
     GET    /admin/v1/agents              agents as stored, with effective state
+    GET    /admin/v1/agents/{alias}/card verified card, changed card for review, history
     GET    /admin/v1/suspensions         active kill-switch entries
     POST   /admin/v1/suspensions         {"kind": "agent" | "caller", "target", "reason"}
     DELETE /admin/v1/suspensions/{id}    reinstate
@@ -31,9 +32,11 @@ from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
 
 from a2agw.audit.events import AuditEvent
+from a2agw.dataplane.revalidate import CardChecker
 from a2agw.dataplane.routes import Gateway
 from a2agw.identity.principal import Principal
 from a2agw.registry.manifests import ManifestError
+from a2agw.store import cards
 from a2agw.store import registry as store
 from a2agw.store.db import transaction
 from a2agw.store.sync import RegistrySync
@@ -51,6 +54,7 @@ class AdminDeps:
     sync: RegistrySync
     registry_dir: Path
     registry_release: int = 0
+    checker: CardChecker | None = None
 
 
 def _error(status: int, code: str, message: str) -> JSONResponse:
@@ -117,6 +121,7 @@ def admin_routes(deps: AdminDeps) -> list[Route]:
         enforced = gw.catalog.registry
         async with deps.sessions() as s:
             rows = await store.agents(s)
+            card_states = await cards.states(s)
         return JSONResponse(
             {
                 "generation": deps.sync.generation,
@@ -129,12 +134,22 @@ def admin_routes(deps: AdminDeps) -> list[Route]:
                         "suspended": r.alias in enforced.suspended.agents,
                         "card_sha256": r.manifest.get("card_sha256"),
                         "manifest_hash": r.manifest_hash,
+                        "revision": r.revision,
                         "updated_at": r.updated_at.isoformat(),
+                        "card": card_states.get(r.alias),
                     }
                     for r in rows
                 ],
             }
         )
+
+    async def agent_card(request: Request, _: Principal) -> Response:
+        alias = request.path_params["alias"]
+        async with deps.sessions() as s:
+            out = await cards.detail(s, alias)
+        if out is None:
+            raise store.NotFound(f"no card state for agent '{alias}'")
+        return JSONResponse(out)
 
     async def list_suspensions(_: Request, __: Principal) -> Response:
         async with deps.sessions() as s:
@@ -176,6 +191,8 @@ def admin_routes(deps: AdminDeps) -> list[Route]:
                     await s.rollback()
         if not dry_run and result.changed:
             await deps.sync.refresh()
+        if not dry_run and deps.checker is not None:
+            await deps.checker.retry_now()  # checks run in the background, not in this request
         out: dict[str, Any] = {"dry_run": dry_run, "changes": result.changes}
         if result.skipped:
             out["skipped"] = result.skipped
@@ -190,6 +207,7 @@ def admin_routes(deps: AdminDeps) -> list[Route]:
 
     return [
         Route("/admin/v1/agents", guarded("agents.list", list_agents), methods=["GET"]),
+        Route("/admin/v1/agents/{alias}/card", guarded("agents.card", agent_card), methods=["GET"]),
         Route(
             "/admin/v1/suspensions", guarded("suspensions.list", list_suspensions), methods=["GET"]
         ),

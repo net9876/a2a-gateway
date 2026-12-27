@@ -64,6 +64,20 @@ class Settings(BaseSettings):
     """Longest gap between two events of a downstream stream."""
     card_ttl_seconds: float = 300.0
 
+    # Verified cards for discovery, checked in the background (REG-009, ADR 0014)
+    card_check_enabled: bool = True
+    """Off: this process checks nothing on its own; run ``a2agw cards check`` on a schedule."""
+    card_revalidate_seconds: float = Field(default=3600.0, ge=0)
+    """Between two background checks of a verified card. Each one wakes an agent that scales to
+    zero. 0: only new, blocked and unreachable agents are checked."""
+    card_check_timeout_seconds: float = Field(default=30.0, gt=0)
+    card_check_concurrency: int = Field(default=4, ge=1, le=64)
+    card_check_poll_seconds: float = Field(default=10.0, gt=0)
+    """How often a replica looks for agents that are due."""
+    card_retry_min_seconds: float = Field(default=30.0, gt=0)
+    card_retry_max_seconds: float = Field(default=900.0, gt=0)
+    """Wait after a failed check: doubles from the first value up to the second."""
+
     # Data loss prevention: secrets and card numbers (SEC-005, ADR 0012). A manifest may set
     # other actions for its agent (``dlp:``).
     dlp_request_action: Literal["block", "log", "off"] = "block"

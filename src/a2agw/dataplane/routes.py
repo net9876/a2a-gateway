@@ -12,6 +12,7 @@ import math
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
+from typing import Any
 
 import anyio
 from a2a.server.context import ServerCallContext
@@ -422,21 +423,39 @@ class Gateway:
         return JSONResponse(agent_card_to_dict(agent.card), headers={"Cache-Control": "no-store"})
 
     async def list_agents(self, request: Request) -> Response:
-        """Approved agents the caller may call (REG-005)."""
+        """Agents the caller may discover, with what they can do (REG-005). Answered from the
+        verified cards of the loaded registry: no agent and no database is asked. An agent
+        without a verified card for its current manifest is left out (REG-009)."""
         request_id = uuid.uuid4().hex
         principal = await self.authenticate(request, request_id)
         if isinstance(principal, Response):
             return principal
-        items = [
-            {
-                "alias": m.alias,
-                "name": m.name,
-                "card_url": self.catalog.gateway_url(m.alias) + AGENT_CARD_WELL_KNOWN_PATH,
-            }
-            for m in self.catalog.registry.agents.values()
-            if (await self._decide(principal, "agent.discover", m.alias, request_id)).allow
-        ]
-        return JSONResponse({"agents": sorted(items, key=lambda i: i["alias"])})
+        registry = self.catalog.registry  # one snapshot, also if it is replaced meanwhile
+        items: list[dict[str, Any]] = []
+        for alias, manifest in sorted(registry.agents.items()):
+            entry = registry.cards.get(alias)
+            if entry is None or entry.status != "verified" or manifest.state != "approved":
+                continue
+            if not (await self._decide(principal, "agent.discover", alias, request_id)).allow:
+                continue
+            items.append(
+                {
+                    "alias": alias,
+                    "name": manifest.name,
+                    "card_url": self.catalog.gateway_url(alias) + AGENT_CARD_WELL_KNOWN_PATH,
+                    "description": entry.description,
+                    "skills": [
+                        {
+                            "id": s.id,
+                            "name": s.name,
+                            "description": s.description,
+                            "tags": list(s.tags),
+                        }
+                        for s in entry.skills
+                    ],
+                }
+            )
+        return JSONResponse({"agents": items})
 
     async def healthz(self, request: Request) -> Response:
         return JSONResponse({"status": "ok"})

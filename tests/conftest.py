@@ -93,6 +93,11 @@ class Harness:
             h["A2A-Version"] = version
         return h
 
+    async def check_cards(self) -> dict[str, str]:
+        """One round of background card checks (REG-009): ``{alias: outcome}``."""
+        done = await self.app.state.card_checker.run_once()
+        return {alias: check.outcome for alias, check in done.items()}
+
     async def rpc(
         self,
         alias: str,
@@ -288,7 +293,8 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
             registry_refresh_seconds=3600,
             audit_chain=False,
             chain_keys=[SecretStr(CHAIN_KEY)],
-            **(settings_extra or {}),
+            # Tests run the checks themselves (Harness.check_cards), so none run in between.
+            **{"card_check_enabled": False, **(settings_extra or {})},
         )
 
         if database_url is not None:
@@ -317,6 +323,8 @@ async def harness(keys: Keys, monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[
 SQL_TABLES = (
     "admission_counter",
     "admission_lease",
+    "agent_card_state",
+    "agent_card_snapshot",
     "registry_agent",
     "registry_caller",
     "suspension",

@@ -87,6 +87,7 @@ async def test_suspended_agent_is_unknown(harness: Any) -> None:
 @pytest.mark.req("REG-005")
 async def test_listing_shows_only_allowed_agents(harness: Any) -> None:
     h = await harness()
+    await h.check_cards()
     allowed = await h.gw.get("/agents", headers=h.headers("caller-a"))
     assert [a["alias"] for a in allowed.json()["agents"]] == ["echo", "legacy"]
     denied = await h.gw.get("/agents", headers=h.headers("caller-c"))

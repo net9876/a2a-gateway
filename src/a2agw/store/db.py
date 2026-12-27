@@ -112,6 +112,14 @@ def run_migrations(sync_conn: Connection, revision: str = "head") -> None:
     command.upgrade(_alembic_config(sync_conn), revision)
 
 
+async def downgrade(engine: AsyncEngine, revision: str) -> None:
+    """Undo migrations down to ``revision`` (``a2agw db downgrade``), before older code runs."""
+    from alembic import command
+
+    async with engine.begin() as conn:
+        await conn.run_sync(lambda c: command.downgrade(_alembic_config(c), revision))
+
+
 async def upgrade(engine: AsyncEngine, revision: str = "head") -> None:
     """Run Alembic migrations up to ``revision`` (``a2agw db upgrade``)."""
     async with engine.begin() as conn:

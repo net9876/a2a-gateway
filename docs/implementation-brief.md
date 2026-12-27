@@ -84,6 +84,8 @@ Small stacked PRs, in this order (plan of 2026-12-22):
 
 After M5: a chat orchestrator as a caller that discovers agents (ADR 0013, REG-005). Code and Terraform are ready; the deployment needs the owner's approval.
 
+With it: verified cards in the registry, description and skills in `GET /agents`, and background card checks (ADR 0014, REG-009). Operations: `docs/agent-cards.md`.
+
 ## 3. Reuse from MCP Gateway
 
 | MCP Gateway | Reuse here |

@@ -11,21 +11,20 @@ from __future__ import annotations
 
 import logging
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any, cast
 
 import anyio
 import httpx
 from a2a.client import Client, ClientConfig, ClientFactory
-from a2a.client.card_resolver import parse_agent_card
 from a2a.types import AgentCard
 from a2a.utils.constants import TransportProtocol
 
-from a2agw.audit.events import AuditEvent, AuditSink
-from a2agw.registry.cards import CardError, card_pin, downstream_card, gateway_card
+from a2agw.audit.events import AuditSink
+from a2agw.dataplane.revalidate import rejection_event
+from a2agw.registry.cards import downstream_card, gateway_card
 from a2agw.registry.manifests import AgentManifest, ManifestError, Registry
-from a2agw.registry.signatures import SignatureRejected, verify_card
+from a2agw.registry.verify import CardCheck, check_card
 
 log = logging.getLogger(__name__)
 
@@ -42,6 +41,21 @@ def default_http_client_factory(
         )
 
     return make
+
+
+def open_client(manifest: AgentManifest, factory: HttpClientFactory) -> httpx.AsyncClient:
+    """A client that carries only the agent's own credential (IDN-003, SEC-001). Raises
+    ``ManifestError`` if that credential is not configured here."""
+    try:
+        bearer = manifest.credential.bearer()
+    except ManifestError:
+        log.error("downstream credential for %s is not configured", manifest.alias)
+        raise
+    http = factory(manifest)
+    http.headers.pop("Authorization", None)
+    if bearer:
+        http.headers["Authorization"] = f"Bearer {bearer}"
+    return http
 
 
 def _client(http: httpx.AsyncClient, card: AgentCard, *, streaming: bool) -> Client:
@@ -98,6 +112,8 @@ class Catalog:
         self._failures: dict[str, _Failure] = {}
         self._retired: list[httpx.AsyncClient] = []
         self._lock = anyio.Lock()
+        self.on_rejected: Callable[[AgentManifest, CardCheck], Awaitable[None]] | None = None
+        """Told when a call finds a changed card, to block the agent everywhere (REG-009)."""
 
     def gateway_url(self, alias: str) -> str:
         return f"{self._public_url}/agents/{alias}"
@@ -108,7 +124,7 @@ class Catalog:
     async def resolve(self, alias: str) -> ResolvedAgent | None:
         """The ready agent, or None if unknown, not approved, unreachable or mis-pinned."""
         manifest = self.registry.agents.get(alias)
-        if manifest is None or manifest.state != "approved":
+        if manifest is None or manifest.state != "approved" or self._blocked(alias) is not None:
             return None
         now = self._clock()
         current = self._agents.get(alias)
@@ -118,68 +134,47 @@ class Catalog:
         if current is None and failure is not None and now - failure.at < self._failure_ttl:
             return None
         async with self._lock:
-            return await self._refresh(manifest, now)
+            agent, rejected = await self._refresh(manifest, now)
+        if rejected is not None and self.on_rejected is not None:
+            await self.on_rejected(manifest, rejected)
+        return agent
 
-    async def _refresh(self, manifest: AgentManifest, now: float) -> ResolvedAgent | None:
+    async def _refresh(
+        self, manifest: AgentManifest, now: float
+    ) -> tuple[ResolvedAgent | None, CardCheck | None]:
+        """The agent, or None and, if its card was judged and refused, that check."""
         alias = manifest.alias
         current = self._agents.get(alias)
         if current is not None and now - current.checked_at < self._ttl:
-            return current  # refreshed by a concurrent caller
-        http = current.http if current is not None else self._new_http(manifest)
-        if http is None:
-            return self._fail(alias, "credential_missing", now)
+            return current, None  # refreshed by a concurrent caller
         try:
-            resp = await http.get(manifest.card_url)
-            resp.raise_for_status()
-            card_json = cast(dict[str, Any], resp.json())
-        except (httpx.HTTPError, ValueError):
+            http = current.http if current is not None else self.open_client(manifest)
+        except ManifestError:
+            return self._fail(alias, "credential_missing", now), None
+        check = await check_card(manifest, http)
+        if self.registry.agents.get(alias) != manifest or self._blocked(alias) is not None:
+            # The registry changed during the fetch: this answer is about the old manifest.
+            self._agents.pop(alias, None)
+            self._retire(http)
+            return None, None
+        if check.outcome == "unavailable":
             log.warning("card fetch failed for %s", alias)
-            return self._fail(alias, "card_unavailable", now, http)
-
-        try:
-            pin = card_pin(card_json)
-        except CardError:
-            return self._fail(alias, "card_invalid", now, http)
-        if manifest.card_sha256 == "unpinned" or pin != manifest.card_sha256:
-            self._audit(
-                AuditEvent(
-                    event="registry.pin_mismatch",
-                    decision="deny",
-                    reason="card_changed",
-                    alias=alias,
-                )
-            )
-            return self._fail(alias, "pin_mismatch", now, http)
-
-        try:
-            card = parse_agent_card(dict(card_json))
-        except Exception:
-            log.warning("card for %s is not usable", alias, exc_info=True)
-            return self._fail(alias, "card_invalid", now, http)
-        # Checked on every fetch: the pin leaves ``signatures`` out, so it does not see a
-        # signature that was removed or replaced (REG-008).
-        try:
-            verify_card(card, manifest.card_keys)
-        except SignatureRejected as e:
-            self._audit(
-                AuditEvent(
-                    event="registry.signature_rejected",
-                    decision="deny",
-                    reason=e.code,
-                    alias=alias,
-                )
-            )
-            return self._fail(alias, e.code, now, http)
+            return self._fail(alias, check.reason, now, http), None
+        if check.outcome == "rejected":
+            self._audit(rejection_event(alias, check.reason))
+            return self._fail(alias, check.reason, now, http), check
+        pin, card = check.pin, check.card
+        assert pin is not None and card is not None
 
         if current is not None and current.pin == pin:
             current.checked_at = now
-            return current
+            return current, None
 
         try:
             client_card, version = downstream_card(card, manifest.endpoint)
         except Exception:
             log.warning("card for %s is not usable", alias, exc_info=True)
-            return self._fail(alias, "card_invalid", now, http)
+            return self._fail(alias, "card_invalid", now, http), None
 
         resolved = ResolvedAgent(
             manifest=manifest,
@@ -193,47 +188,50 @@ class Catalog:
         )
         self._agents[alias] = resolved
         self._failures.pop(alias, None)
-        return resolved
+        return resolved, None
 
-    def _new_http(self, manifest: AgentManifest) -> httpx.AsyncClient | None:
-        try:
-            bearer = manifest.credential.bearer()
-        except ManifestError:
-            log.error("downstream credential for %s is not configured", manifest.alias)
-            return None
-        http = self._http_factory(manifest)
-        # Only the agent's own credential is ever sent (IDN-003, SEC-001).
-        http.headers.pop("Authorization", None)
-        if bearer:
-            http.headers["Authorization"] = f"Bearer {bearer}"
-        return http
+    def _blocked(self, alias: str) -> str | None:
+        """Reason a card check blocked the agent on every replica (REG-009)."""
+        entry = self.registry.cards.get(alias)
+        return entry.reason if entry is not None and entry.status == "blocked" else None
+
+    def open_client(self, manifest: AgentManifest) -> httpx.AsyncClient:
+        return open_client(manifest, self._http_factory)
+
+    def _retire(self, http: httpx.AsyncClient) -> None:
+        """Closed on shutdown, not here: closing now would cut streams still in flight."""
+        if http not in self._retired:
+            self._retired.append(http)
 
     def _fail(
         self, alias: str, reason: str, now: float, http: httpx.AsyncClient | None = None
     ) -> None:
         stale = self._agents.pop(alias, None)
         self._failures[alias] = _Failure(reason, now)
-        # Closed on shutdown, not here: closing now would cut streams still in flight.
         for client in {stale.http if stale else None, http} - {None}:
             assert client is not None
-            if client not in self._retired:
-                self._retired.append(client)
+            self._retire(client)
         return None
 
     def replace_registry(self, registry: Registry) -> None:
-        """Switch to a new registry (REG-007). Agents whose manifest changed or vanished are
-        dropped from the cache and resolved again from their new manifest on next use."""
+        """Switch to a new registry (REG-007). Agents whose manifest changed or vanished, or
+        whose card check failed (REG-009), are dropped from the cache and resolved again on
+        next use. A changed card state also ends the wait after a failure."""
+        previous, self.registry = self.registry, registry
         for alias, current in list(self._agents.items()):
-            if registry.agents.get(alias) != current.manifest:
+            if registry.agents.get(alias) != current.manifest or self._blocked(alias) is not None:
                 del self._agents[alias]
-                if current.http not in self._retired:
-                    self._retired.append(current.http)
+                self._retire(current.http)
         for alias in list(self._failures):
-            if registry.agents.get(alias) != self.registry.agents.get(alias):
+            if registry.agents.get(alias) != previous.agents.get(alias) or registry.cards.get(
+                alias
+            ) != previous.cards.get(alias):
                 del self._failures[alias]
-        self.registry = registry
 
     def failure_reason(self, alias: str) -> str | None:
+        blocked = self._blocked(alias)
+        if blocked is not None:
+            return blocked
         failure = self._failures.get(alias)
         return failure.reason if failure else None
 
