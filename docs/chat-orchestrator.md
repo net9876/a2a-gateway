@@ -4,8 +4,9 @@ A chat page in front of the gateway. The user asks in plain words; the orchestra
 gateway which agents it may call, lets a model choose one, sends the task over A2A and shows the
 answer with its evidence. Decisions and limits: [ADR 0013](adr/0013-chat-orchestrator.md).
 
-Status: works locally and in the offline tests. **Not deployed**; the live checks below have not
-been run.
+Status: in the Azure lab since 2026-12-27. Checked there with a real model and Entra sign-in: steps
+1, 3, 4, 7 and 8 of the smoke test below. The first answer from idle took 178 seconds, a warm one
+under 6. Steps 2, 5, 6 and 9 have not been run in Azure.
 
 ## One question
 

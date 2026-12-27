@@ -82,7 +82,7 @@ Small stacked PRs, in this order (plan of 2026-12-22):
 | M5d | Interop matrix with the JavaScript and Go SDKs, as callers and as agents (`tests/interop`, CI job `interop`) | PROTO-001, PROTO-002, PROTO-006 |
 | M5e | Load test script, local and CI results (`docs/load-test.md`); the lab run needs the owner's approval | NFR-PERF-001 |
 
-After M5: a chat orchestrator as a caller that discovers agents (ADR 0013, REG-005). Code and Terraform are ready; the deployment needs the owner's approval.
+After M5: a chat orchestrator as a caller that discovers agents (ADR 0013, REG-005). In the lab since 2026-12-27.
 
 With it: verified cards in the registry, description and skills in `GET /agents`, and background card checks (ADR 0014, REG-009). Operations: `docs/agent-cards.md`.
 
