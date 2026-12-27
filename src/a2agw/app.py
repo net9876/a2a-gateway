@@ -5,6 +5,7 @@ from __future__ import annotations
 import logging
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 
 import anyio
 from a2a.server.routes.jsonrpc_dispatcher import JsonRpcDispatcher
@@ -27,6 +28,7 @@ from a2agw.dataplane.dlp import DlpActions
 from a2agw.dataplane.downstream import Catalog, HttpClientFactory, default_http_client_factory
 from a2agw.dataplane.handler import RoutingRequestHandler
 from a2agw.dataplane.limits import Rate
+from a2agw.dataplane.revalidate import CardChecker, MemoryCards, SqlCards
 from a2agw.dataplane.routes import Gateway, GatewayContextBuilder
 from a2agw.grants.enforce import ENFORCEMENT_POINT, GrantEnforcer
 from a2agw.grants.signed import Signer, Trust
@@ -41,6 +43,7 @@ from a2agw.policy.allowlist import AllowListPolicy
 from a2agw.policy.opa import OpaPolicy
 from a2agw.policy.pdp import AccessPolicy
 from a2agw.registry.manifests import Registry, load_registry
+from a2agw.store.cards import Schedule
 from a2agw.store.db import make_engine, sessionmaker, transaction, upgrade
 from a2agw.store.registry import Snapshot, apply_all
 from a2agw.store.sync import RegistrySync
@@ -180,7 +183,13 @@ def create_app(
         max_delegation_depth=settings.max_delegation_depth,
     )
 
+    schedule = Schedule(
+        revalidate_seconds=settings.card_revalidate_seconds,
+        retry_min_seconds=settings.card_retry_min_seconds,
+        retry_max_seconds=settings.card_retry_max_seconds,
+    )
     sync: RegistrySync | None = None
+    checker: CardChecker  # REG-009
     routes = gateway.routes()
     if registry_in_db:
         assert engine is not None
@@ -197,6 +206,14 @@ def create_app(
             )
 
         sync = RegistrySync(sessions, on_change)
+        checker = CardChecker(
+            SqlCards(sessions, schedule),
+            catalog.open_client,
+            audit,
+            sync.refresh,
+            timeout=settings.card_check_timeout_seconds,
+            concurrency=settings.card_check_concurrency,
+        )
         routes += admin_routes(
             AdminDeps(
                 gateway=gateway,
@@ -204,8 +221,26 @@ def create_app(
                 sync=sync,
                 registry_dir=settings.registry_dir,
                 registry_release=settings.registry_release,
+                checker=checker,
             )
         )
+    else:
+        memory = MemoryCards(registry, schedule)
+
+        async def on_card_change() -> None:
+            current = catalog.registry
+            catalog.replace_registry(replace(current, cards=dict(memory.cards)))
+
+        checker = CardChecker(
+            memory,
+            catalog.open_client,
+            audit,
+            on_card_change,
+            timeout=settings.card_check_timeout_seconds,
+            concurrency=settings.card_check_concurrency,
+        )
+    if settings.card_check_enabled:  # otherwise nothing here would lift the block again
+        catalog.on_rejected = checker.report
 
     @asynccontextmanager
     async def lifespan(_app: Starlette) -> AsyncIterator[None]:
@@ -232,6 +267,8 @@ def create_app(
                 tg.start_soon(chain.run, settings.audit_chain_flush_seconds)
             if sync is not None:
                 tg.start_soon(sync.run, settings.registry_refresh_seconds)
+            if settings.card_check_enabled:
+                tg.start_soon(checker.run, settings.card_check_poll_seconds)
             yield
             tg.cancel_scope.cancel()  # the writer flushes what is queued on the way out
         await catalog.aclose()
@@ -243,4 +280,5 @@ def create_app(
     app.state.gateway = gateway
     app.state.registry_sync = sync
     app.state.audit_chain = chain
+    app.state.card_checker = checker
     return app

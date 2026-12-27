@@ -341,6 +341,7 @@ async def test_suspend_and_reinstate_an_agent_through_the_api(
 ) -> None:
     h = await db_harness()
     async with running(h):
+        await h.check_cards()
         hdr = admin_headers(h)
         bad = await h.gw.post("/admin/v1/suspensions", json={"kind": "agent"}, headers=hdr)
         assert bad.status_code == 400  # a reason is required

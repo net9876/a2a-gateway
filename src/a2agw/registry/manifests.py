@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import json
 import os
+from collections.abc import Mapping
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -193,10 +194,33 @@ class Suspensions:
 
 
 @dataclass(frozen=True, slots=True)
+class CardSkill:
+    id: str
+    name: str
+    description: str
+    tags: tuple[str, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
+class CardEntry:
+    """What is known about an agent's card (REG-009). ``verified``: checked against this
+    manifest, so the agent may be listed. ``blocked``: the agent serves something else than
+    the approved card; no discovery and no calls until it serves the approved one."""
+
+    status: Literal["verified", "blocked"]
+    reason: str | None = None
+    description: str = ""
+    skills: tuple[CardSkill, ...] = ()
+
+
+@dataclass(frozen=True, slots=True)
 class Registry:
     agents: dict[str, AgentManifest]
     callers: dict[str, CallerManifest]
     suspended: Suspensions = field(default_factory=Suspensions)
+    cards: Mapping[str, CardEntry] = field(default_factory=dict[str, CardEntry])
+    """Runtime state like ``suspended``. An agent without an entry was not checked yet: it is
+    not listed, and a call checks its card first as always."""
 
     def with_suspensions(self, suspended: Suspensions) -> Registry:
         """The registry as enforced: a suspended agent is in state ``suspended`` and a
@@ -210,7 +234,7 @@ class Registry:
             )
             for alias, a in self.agents.items()
         }
-        return Registry(agents=agents, callers=self.callers, suspended=suspended)
+        return replace(self, agents=agents, suspended=suspended)
 
     def callers_by_client_id(self) -> dict[str, str]:
         """``{client_id: caller name}`` for callers whose client ID is configured."""

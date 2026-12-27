@@ -84,6 +84,73 @@ async def _db_upgrade() -> int:
     return 0
 
 
+async def _db_downgrade(revision: str) -> int:
+    from a2agw.store.db import downgrade, make_engine
+
+    engine = make_engine(_database_url())
+    try:
+        await downgrade(engine, revision)
+    finally:
+        await engine.dispose()
+    print(f"database is at revision {revision}")
+    return 0
+
+
+async def _cards(args: argparse.Namespace) -> int:
+    """Verified Agent Cards (REG-009): state, review of a changed card, checks on demand."""
+    from a2agw.audit.events import log_sink
+    from a2agw.dataplane.downstream import default_http_client_factory, open_client
+    from a2agw.dataplane.revalidate import CardChecker, SqlCards
+    from a2agw.store import cards
+    from a2agw.store.db import make_engine, sessionmaker
+
+    settings = Settings()
+    engine = make_engine(_database_url())
+    sessions = sessionmaker(engine)
+    try:
+        if args.action == "show":
+            async with sessions() as s:
+                detail = await cards.detail(s, args.alias)
+            if detail is None:
+                print(f"no card state for agent {args.alias}", file=sys.stderr)
+                return 1
+            print(json.dumps(detail, indent=2))
+            return 0
+        if args.action == "check":
+            store = SqlCards(
+                sessions,
+                cards.Schedule(
+                    revalidate_seconds=settings.card_revalidate_seconds,
+                    retry_min_seconds=settings.card_retry_min_seconds,
+                    retry_max_seconds=settings.card_retry_max_seconds,
+                ),
+            )
+            factory = default_http_client_factory(
+                settings.request_timeout_seconds, settings.connect_timeout_seconds
+            )
+
+            async def nothing() -> None:  # the gateway replicas poll the generation
+                return None
+
+            checker = CardChecker(
+                store,
+                lambda m: open_client(m, factory),
+                log_sink,
+                nothing,
+                timeout=settings.card_check_timeout_seconds,
+                concurrency=settings.card_check_concurrency,
+            )
+            await store.make_due(verified=args.all)
+            await checker.run_once()
+        async with sessions() as s:
+            states = await cards.states(s)
+        print(json.dumps(states, indent=2))
+        failed = [a for a, c in states.items() if c["status"] != "verified" or c["last_error"]]
+        return 1 if args.action == "check" and failed else 0
+    finally:
+        await engine.dispose()
+
+
 async def _prune(days: int | None) -> int:
     from datetime import timedelta
 
@@ -134,6 +201,8 @@ async def _registry(args: argparse.Namespace) -> int:
                 print(line)
             if args.dry_run and result.changed:
                 print("(dry run: nothing written)")
+            elif result.changed:
+                print("(a running gateway checks new cards now, or run: a2agw cards check)")
             return 0
         if args.cmd == "suspend":
             async with transaction(sessions) as s:
@@ -240,7 +309,19 @@ def main(argv: list[str] | None = None) -> int:
     pin = sub.add_parser("pin", help="fetch an agent's card and print its pin (REG-006)")
     pin.add_argument("alias")
     db = sub.add_parser("db", help="database commands")
-    db.add_argument("action", choices=["upgrade"])
+    dba = db.add_subparsers(dest="action", required=True)
+    dba.add_parser("upgrade", help="run the migrations")
+    down = dba.add_parser("downgrade", help="undo migrations, before older code runs")
+    down.add_argument("revision", help="revision to go back to, e.g. 0005")
+    card = sub.add_parser("cards", help="verified Agent Cards (REG-009)")
+    cda = card.add_subparsers(dest="action", required=True)
+    cda.add_parser("status", help="verification state of every agent's card")
+    chk = cda.add_parser(
+        "check", help="check cards that are due; exit code 1 if any is not verified"
+    )
+    chk.add_argument("--all", action="store_true", help="also cards that were verified recently")
+    shw = cda.add_parser("show", help="approved card, changed card and history, for review")
+    shw.add_argument("alias")
     tasks = sub.add_parser("tasks", help="ownership store maintenance")
     tasks.add_argument("action", choices=["prune"])
     tasks.add_argument("--days", type=int, default=None, help="keep this many days")
@@ -281,7 +362,11 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd == "validate":
         return _validate(args)
     if args.cmd == "db":
+        if args.action == "downgrade":
+            return asyncio.run(_db_downgrade(args.revision))
         return asyncio.run(_db_upgrade())
+    if args.cmd == "cards":
+        return asyncio.run(_cards(args))
     if args.cmd == "audit":
         return asyncio.run(_audit(args))
     if args.cmd == "tasks":

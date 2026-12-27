@@ -22,11 +22,11 @@ from __future__ import annotations
 
 import hashlib
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any, Literal
 
-from sqlalchemy import func, select, text
+from sqlalchemy import func, select
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from a2agw.audit.events import canonical_json
@@ -37,7 +37,9 @@ from a2agw.registry.manifests import (
     build_registry,
     read_documents,
 )
+from a2agw.store import cards
 from a2agw.store import models as m
+from a2agw.store.changes import audit_change, bump, lock_registry
 
 TRANSITIONS: Mapping[str, frozenset[str]] = {
     "pending": frozenset({"approved", "retired"}),
@@ -48,9 +50,6 @@ TRANSITIONS: Mapping[str, frozenset[str]] = {
 
 SuspensionKind = Literal["agent", "caller"]
 KINDS: tuple[SuspensionKind, ...] = ("agent", "caller")
-
-# Serialises start-up applies of several replicas on PostgreSQL ("A2AG").
-_APPLY_LOCK = 0x41324147
 
 
 class RegistryStoreError(ValueError):
@@ -88,29 +87,9 @@ def manifest_hash(doc: Mapping[str, Any]) -> str:
     return hashlib.sha256(canonical_json(dict(doc)).encode()).hexdigest()
 
 
-def _audit(
-    session: AsyncSession,
-    actor: str,
-    action: str,
-    target: str,
-    before: dict[str, Any] | None,
-    after: dict[str, Any] | None,
-) -> None:
-    session.add(m.AdminAudit(actor=actor, action=action, target=target, before=before, after=after))
-
-
 async def generation(session: AsyncSession) -> int:
     value = await session.scalar(select(m.RegistryState.generation).where(m.RegistryState.id == 1))
     return int(value or 0)
-
-
-async def _bump(session: AsyncSession) -> None:
-    state = await session.get(m.RegistryState, 1, with_for_update=True)
-    if state is None:
-        session.add(m.RegistryState(id=1, generation=1, updated_at=m.utcnow()))
-        return
-    state.generation += 1
-    state.updated_at = m.utcnow()
 
 
 async def _claim_release(session: AsyncSession, release: int) -> int | None:
@@ -140,8 +119,8 @@ async def apply_all(
     (an operator at the CLI) the order is not checked."""
     docs = root if isinstance(root, Documents) else read_documents(root)
     build_registry(docs)  # full validation, cross-file checks included, before any write
-    if lock and session.get_bind().dialect.name == "postgresql":
-        await session.execute(text("SELECT pg_advisory_xact_lock(:k)"), {"k": _APPLY_LOCK})
+    if lock:
+        await lock_registry(session)
     if release is not None and (newer := await _claim_release(session, release)) is not None:
         return ApplyResult(
             skipped=f"registry release {release} is older than {newer}, the last one applied"
@@ -149,8 +128,9 @@ async def apply_all(
     result = ApplyResult()
     await _apply_callers(session, docs.callers, actor, result)
     await _apply_agents(session, docs.agents, actor, result)
+    await cards.ensure(session, m.utcnow())  # REG-009: check new and changed cards next
     if result.changed:
-        await _bump(session)
+        await bump(session)
     return result
 
 
@@ -179,11 +159,11 @@ async def _apply_callers(
             row.manifest, row.manifest_hash, row.updated_at = doc, digest, m.utcnow()
         await session.flush()
         verb = "create" if before is None else "update"
-        _audit(session, actor, f"caller.{verb}", name, before, _caller_view(row))
+        audit_change(session, actor, f"caller.{verb}", name, before, _caller_view(row))
         result.changes.append(f"caller {name}: {verb}d")
     for name, row in sorted(rows.items()):
         if name not in docs:
-            _audit(session, actor, "caller.delete", name, _caller_view(row), None)
+            audit_change(session, actor, "caller.delete", name, _caller_view(row), None)
             await session.delete(row)
             result.changes.append(f"caller {name}: deleted (manifest removed)")
 
@@ -214,7 +194,7 @@ async def _apply_agents(
             row = m.RegistryAgent(alias=alias, state=state, manifest=doc, manifest_hash=digest)
             session.add(row)
             await session.flush()
-            _audit(session, actor, "agent.create", alias, None, _agent_view(row))
+            audit_change(session, actor, "agent.create", alias, None, _agent_view(row))
             result.changes.append(f"agent {alias}: created ({state})")
             continue
         restored = row.state == "retired" != state and await _retired_by_absence(session, alias)
@@ -225,16 +205,17 @@ async def _apply_agents(
             )
         before = _agent_view(row)
         row.state, row.manifest, row.manifest_hash = state, doc, digest
+        row.revision += 1
         row.updated_at = m.utcnow()
         await session.flush()
         if restored:
-            _audit(session, actor, "agent.restore", alias, before, _agent_view(row))
+            audit_change(session, actor, "agent.restore", alias, before, _agent_view(row))
             result.changes.append(f"agent {alias}: restored ({state})")
         elif before["state"] != state:
-            _audit(session, actor, "agent.state", alias, before, _agent_view(row))
+            audit_change(session, actor, "agent.state", alias, before, _agent_view(row))
             result.changes.append(f"agent {alias}: {before['state']} -> {state}")
         else:
-            _audit(session, actor, "agent.update", alias, before, _agent_view(row))
+            audit_change(session, actor, "agent.update", alias, before, _agent_view(row))
             result.changes.append(f"agent {alias}: updated")
     for alias, row in sorted(rows.items()):
         if alias in docs or row.state == "retired":
@@ -243,14 +224,15 @@ async def _apply_agents(
         row.state = "retired"
         row.manifest = {**row.manifest, "state": "retired"}
         row.manifest_hash = manifest_hash(row.manifest)
+        row.revision += 1
         row.updated_at = m.utcnow()
         await session.flush()
-        _audit(session, actor, "agent.retire", alias, before, _agent_view(row))
+        audit_change(session, actor, "agent.retire", alias, before, _agent_view(row))
         result.changes.append(f"agent {alias}: retired (manifest removed)")
 
 
 async def load(session: AsyncSession) -> Snapshot:
-    """The registry as stored, with active suspensions applied."""
+    """The registry as stored, with verified cards and active suspensions applied."""
     gen = await generation(session)
     agents = {r.alias: dict(r.manifest) for r in (await session.scalars(select(m.RegistryAgent)))}
     callers = {r.name: dict(r.manifest) for r in (await session.scalars(select(m.RegistryCaller)))}
@@ -264,6 +246,7 @@ async def load(session: AsyncSession) -> Snapshot:
         agents=frozenset(s.target for s in rows if s.kind == "agent"),
         callers=frozenset(s.target for s in rows if s.kind == "caller"),
     )
+    registry = replace(registry, cards=await cards.entries(session, registry.agents))
     return Snapshot(generation=gen, registry=registry.with_suspensions(suspended))
 
 
@@ -307,8 +290,8 @@ async def suspend(
     row = m.Suspension(kind=kind, target=target, reason=reason.strip(), actor=actor)
     session.add(row)
     await session.flush()
-    _audit(session, actor, f"{kind}.suspend", target, None, suspension_view(row))
-    await _bump(session)
+    audit_change(session, actor, f"{kind}.suspend", target, None, suspension_view(row))
+    await bump(session)
     return row
 
 
@@ -320,8 +303,8 @@ async def lift(session: AsyncSession, suspension_id: int, *, actor: str) -> m.Su
     row.lifted_at = m.utcnow()
     row.lifted_by = actor
     await session.flush()
-    _audit(session, actor, f"{row.kind}.reinstate", row.target, before, suspension_view(row))
-    await _bump(session)
+    audit_change(session, actor, f"{row.kind}.reinstate", row.target, before, suspension_view(row))
+    await bump(session)
     return row
 
 

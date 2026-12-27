@@ -48,7 +48,7 @@ The dispatcher returns the result in the inbound version's wire shape; the clien
 | `a2agw.identity` | Entra JWT validation (ported from MCP Gateway `identity/tokens.py`), Starlette authentication backend, `Principal`. |
 | `a2agw.policy` | `AccessPolicy` port; `AllowListPolicy` (M1), OPA client (M2). |
 | `a2agw.tasks` | `OwnershipStore` port; in-memory implementation (M1). |
-| `a2agw.dataplane` | Routing request handler, downstream client pool, card and listing endpoints. |
+| `a2agw.dataplane` | Routing request handler, downstream client pool, card and listing endpoints, background card checks (`revalidate`). |
 | `a2agw.audit` | Audit event model and JSON-lines sink. |
 | `a2agw.grants` | Signed approvals, child grants and decisions; the check before a protected agent (ADR 0009). |
 | `a2agw.app` | Application factory and `a2agw` CLI. |
@@ -68,6 +68,7 @@ The dispatcher returns the result in the inbound version's wire shape; the clien
 - **D11. Human approval is a signed record of its own** (ADR 0009). For agents with a `protected` manifest section the gateway verifies the approval, the narrowed grants and their binding to the chain before the call, and signs its decision. The executing service verifies again and enforces single use. Without keys such calls are refused.
 - **D12. HTTP+JSON is a second door to the same room** (ADR 0010). Its routes run the same authentication, policy, chain, size and traffic checks, then the SDK's REST dispatcher calls the same `RoutingRequestHandler`.
 - **D13. Secrets and card numbers stop at the gateway** (ADR 0012). Messages are scanned after the ownership check and before the grant check; responses are scanned event by event. Content is still never an authorization input (AUZ-004).
+- **D14. The registry keeps verified cards and checks them in the background** (ADR 0014). `GET /agents` answers from them without calling an agent. A changed card blocks the agent on every replica; an unreachable agent is only retried. Calls still verify the card themselves.
 
 ## 5. Deployment (M4, ADR 0006)
 
