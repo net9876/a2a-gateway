@@ -10,7 +10,7 @@ Status: **M5 (interoperability and hardening) running in an Azure lab** since 20
 - Each approved agent appears at `/agents/<alias>` with a gateway Agent Card; the agent's own address is never shown.
 - Entra ID bearer tokens (app-only callers and users through a registered host); default-deny allow-list; unknown and forbidden agents look identical (404).
 - Agent Cards are **pinned** (SHA-256 of the JCS-canonical card). A changed card makes the agent unavailable until its owner re-pins it. A manifest can also name the owner's public keys (`card_keys`); then an unsigned or wrongly signed card is refused, whatever the pin says ([ADR 0011](docs/adr/0011-card-signatures.md)).
-- `GET /agents` lists the agents a caller may use, with description and skills, **without waking any agent**. The verified cards are stored and checked again in the background; a changed card blocks its agent on every replica ([agent cards](docs/agent-cards.md), [ADR 0014](docs/adr/0014-verified-agent-cards.md)). Not in the lab yet.
+- `GET /agents` lists the agents a caller may use, with description and skills, **without waking any agent**. The verified cards are stored and checked again in the background; a changed card blocks its agent on every replica ([agent cards](docs/agent-cards.md), [ADR 0014](docs/adr/0014-verified-agent-cards.md)). In the lab since 2026-12-27.
 - Callers can only see, continue, cancel or subscribe to **their own** tasks and contexts.
 - The caller's token is never forwarded; each agent gets only its own credential.
 - One JSON audit event per call, without message content or tokens.
@@ -70,7 +70,7 @@ uv run python scripts/demo_client.py echo-legacy "hello" --raw03     # raw 0.3 r
 
 Calls for the signed-in user, down to the single payment record: [user identity](docs/user-identity.md), [ADR 0015](docs/adr/0015-user-identity-end-to-end.md). Off by default, not in the lab yet.
 
-A chat page whose model finds and chooses the agent through the gateway ([chat orchestrator](docs/chat-orchestrator.md), [ADR 0013](docs/adr/0013-chat-orchestrator.md)). Offline, in one process, with a stand-in for the model; not deployed to the lab yet:
+A chat page whose model finds and chooses the agent through the gateway ([chat orchestrator](docs/chat-orchestrator.md), [ADR 0013](docs/adr/0013-chat-orchestrator.md)). Offline, in one process, with a stand-in for the model (the lab runs it with a real one since 2026-12-27):
 
 ```bash
 uv run python examples/chat_demo.py    # then open http://localhost:9200
