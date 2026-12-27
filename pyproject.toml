@@ -40,11 +40,17 @@ dev = [
     "types-pyyaml>=6.0",
     "types-jsonschema>=4.25",
     { include-group = "payment-hold" },
+    { include-group = "chat-orchestrator" },
 ]
 # The payment-hold agent (agents/payment_hold), not the gateway: only its image installs these.
 payment-hold = [
     "mcp>=2.3,<3",
     "openai>=3,<4",
+]
+# The chat orchestrator (agents/chat_orchestrator, ADR 0013), also only in its own image.
+chat-orchestrator = [
+    "openai>=3,<4",
+    "msal>=1.34,<2",
 ]
 
 [build-system]

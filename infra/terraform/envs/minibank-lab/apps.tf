@@ -2,10 +2,12 @@
 # fixture agents (internal ingress, reached by app name: http://a2agw-echo/).
 
 locals {
-  callers_env = {
+  callers_env = merge({
     A2AGW_CALLER_LAB_ORCHESTRATOR_CLIENT_ID = azuread_application.caller["a2agw-orchestrator-lab"].client_id
     A2AGW_CALLER_LAB_ADMIN_CLIENT_ID        = azuread_application.caller["a2agw-admin-lab"].client_id
-  }
+    }, var.chat_enabled ? {
+    A2AGW_CALLER_LAB_CHAT_ORCHESTRATOR_CLIENT_ID = azurerm_user_assigned_identity.chat[0].client_id
+  } : {})
   gateway_env = merge(local.callers_env, {
     A2AGW_PUBLIC_URL                = local.public_url
     A2AGW_TENANT_ID                 = local.tenant_id

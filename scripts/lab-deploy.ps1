@@ -68,9 +68,22 @@ else {
   $hold = az acr repository show -n $acr --image "a2agw-payment-hold:$ImageTag" --query digest -o tsv
 }
 Write-Host "a2agw@$gw`na2agw-echo@$echo`na2agw-payment-hold@$hold"
+[string[]] $chatImage = @()
+if (Select-String -Path (Join-Path $TfDir 'terraform.tfvars') -Pattern '^\s*chat_enabled\s*=\s*true' -Quiet) {
+  $chat = $null  # optional app (ADR 0013), can be missing on its own
+  try { $chat = az containerapp show -g $ResourceGroup -n a2agw-chat --query 'properties.template.containers[0].image' -o tsv 2>$null } catch { }
+  if ($chat -and -not $BuildImages) { $chat = ($chat -split '@')[1] }
+  else {
+    az acr build -r $acr -t "a2agw-chat:$ImageTag" -f docker/chat-orchestrator.Dockerfile $Root --no-logs -o none
+    $chat = az acr repository show -n $acr --image "a2agw-chat:$ImageTag" --query digest -o tsv
+  }
+  Write-Host "a2agw-chat@$chat"
+  $chatImage = @("-var=chat_image=a2agw-chat@$chat")
+}
 
 Write-Host '== 4/4 infrastructure and apps'
-terraform "-chdir=$TfDir" apply '-input=false' @approve "-var=gateway_image=a2agw@$gw" "-var=echo_image=a2agw-echo@$echo" "-var=payment_hold_image=a2agw-payment-hold@$hold"
+terraform "-chdir=$TfDir" apply '-input=false' @approve "-var=gateway_image=a2agw@$gw" "-var=echo_image=a2agw-echo@$echo" "-var=payment_hold_image=a2agw-payment-hold@$hold" @chatImage
 $url = terraform "-chdir=$TfDir" output -raw gateway_url
 Wait-GatewayReady $url
 Write-Host "gateway: $url  (A2AGW_DEPLOYED_URL for tests/test_deployed.py)"
+if ($chatImage) { Write-Host "chat: $(terraform "-chdir=$TfDir" output -raw chat_url)  (docs/chat-orchestrator.md)" }
