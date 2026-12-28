@@ -1,6 +1,6 @@
 # Calls on behalf of the signed-in user
 
-Decision and diagram: [ADR 0015](adr/0015-user-identity-end-to-end.md). MCP Gateway's side: `docs/user-identity-rollout.md` there. Everything is **off by default** and not in the lab yet.
+Decision and diagram: [ADR 0015](adr/0015-user-identity-end-to-end.md). MCP Gateway's side: `docs/user-identity-rollout.md` there. Everything is **off by default**; the lab has it on since 2026-12-27.
 
 ## Who decides what
 
@@ -36,7 +36,8 @@ The agent's settings are listed at the top of `agents/payment_hold/server.py`.
 Each step needs the owner's approval. Two container apps are added; both scale to zero, so they cost only while they run.
 
 1. Merge both pull requests. Nothing changes for callers: the new agent and the new MCP server are not approved, and the Terraform switches are off. The next apply does add the new scope and roles to the Entra apps, assigned to nobody.
-2. Here, in `terraform.tfvars`: `user_identity_enabled = true` and the users in `payments_user_object_ids`. **From this apply on, the chat calls as the user and no longer reaches `payment-hold`**, so its users see no agent until step 6. Run `./scripts/lab-deploy.ps1`. It creates the signing key in Key Vault.
+   Then run `deploy-lab` here once: Terraform creates the new agent from the payment-hold image that is running, and an image from before this feature does not know the user mode.
+2. Here, in `terraform.tfvars`: `user_identity_enabled = true`, the users in `chat_user_object_ids` (may sign in) and in `payments_user_object_ids` (may use the agent). **From this apply on, the chat calls as the user and no longer reaches `payment-hold`**, so its users see no agent until step 6. Run `./scripts/lab-deploy.ps1`. It creates the signing key in Key Vault.
 3. Print the public key. The private key stays in the shell's environment only:
    ```powershell
    $env:A2AGW_DELEGATION_KEY = az keyvault secret show --vault-name <vault> --name delegation-key --query value -o tsv

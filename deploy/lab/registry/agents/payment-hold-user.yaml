@@ -4,7 +4,7 @@
 alias: payment-hold-user
 name: Payment-hold analyst (signed-in user)
 owner: platform
-state: pending          # approved in a reviewed PR after the rollout (docs/user-identity.md)
+state: approved         # after the lab rollout of docs/user-identity.md
 endpoint: http://a2agw-payment-hold-user/
 card_url: http://a2agw-payment-hold-user/.well-known/agent-card.json
 card_sha256: 3cf57c604e2dec5da9ddfa87f2016aee2d795405212173ca9e90f058761f3e41
