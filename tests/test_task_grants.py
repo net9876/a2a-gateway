@@ -25,6 +25,7 @@ import jwt
 import pytest
 import yaml
 from mcp.server import MCPServer
+from mcp.server.mcpserver import Context
 from pydantic import SecretStr
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -141,8 +142,11 @@ class World:
         server, world = MCPServer("gateway"), self
 
         @server.tool(name="minibank-payments.get_payment")
-        def get_payment(payment_id: str) -> dict[str, str]:  # pyright: ignore[reportUnusedFunction]
-            if world.tool_calls[-1]["sub"] != ALICE:
+        def get_payment(  # pyright: ignore[reportUnusedFunction]
+            payment_id: str, ctx: Context
+        ) -> dict[str, str]:
+            # The caller of this request, not of the latest one: tasks run in parallel here.
+            if world.limits((ctx.headers or {})[DELEGATION_HEADER.lower()])["sub"] != ALICE:
                 raise ValueError("No such payment")
             return {"payment_id": payment_id, "status": "held", "reason": SECRET_REASON}
 
