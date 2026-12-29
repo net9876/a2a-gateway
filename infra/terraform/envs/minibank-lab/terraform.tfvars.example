@@ -9,6 +9,9 @@ model = { account = "<account>", resource_group = "<rg>", deployment = "gpt-4.1-
 # Calls for the signed-in user (ADR 0015). First docs/user-identity.md: MCP Gateway goes along.
 # user_identity_enabled    = true
 # payments_user_object_ids = ["<object ID of a chat user>"]
+# One task across three agents (ADR 0016). First docs/multi-hop.md: MCP Gateway goes along.
+# multi_hop_enabled    = true
+# mcp_gateway_identity = "<MCP Gateway: terraform output gateway_identity_name>"
 # otlp_endpoint   = "https://otlp-gateway-<region>.grafana.net/otlp"  # after the otlp-headers secret
 
 # gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix

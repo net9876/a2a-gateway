@@ -35,6 +35,8 @@ for _ in $(seq 1 30); do
       if [ "$kind" = a2agw-payment-hold ]; then
         code="$(curl -s -o /dev/null -w '%{http_code}' -X POST http://localhost:18080/ -d '{}')"
         test "$code" = 401 || { echo "$image: anonymous call got $code, want 401"; exit 1; }
+        # The multi-hop agents run from the same image (ADR 0016).
+        docker run --rm --read-only "$image" python -m payment_hold.specialist --help > /dev/null
       fi
       if [ "$kind" = a2agw-chat ]; then
         code="$(curl -s -o /dev/null -w '%{http_code}' http://localhost:18080/api/me)"

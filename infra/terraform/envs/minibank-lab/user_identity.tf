@@ -29,9 +29,9 @@ locals {
   token_exchange_subject = "api://AzureADTokenExchange"
   gateway_user_env = var.user_identity_enabled ? {
     A2AGW_OBO_CLIENT_ID = azuread_application.gateway.client_id
-    A2AGW_OBO_AUDIENCES = jsonencode({
+    A2AGW_OBO_AUDIENCES = jsonencode(merge(local.hop_audiences, {
       "api://${local.payment_hold_user_app}" = "api://${azuread_application.payment_hold_user[0].client_id}"
-    })
+    }))
     A2AGW_CALLER_LAB_CHAT_USER_CLIENT_ID = azuread_application.chat[0].client_id
     A2AGW_PAYMENT_HOLD_USER_CLIENT_ID    = azuread_application.payment_hold_user[0].client_id
   } : {}
