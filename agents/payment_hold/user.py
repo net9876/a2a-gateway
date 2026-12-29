@@ -12,7 +12,7 @@ fails the task.
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
@@ -33,6 +33,8 @@ from payment_hold.analyst import CallTool, ConnectTools
 from payment_hold.tools import REPLY_SECONDS, tool_caller
 
 DELEGATION_HEADER = "A2A-Gateway-Delegation"
+CHAIN_HEADER = "A2A-Gateway-Chain"
+GRANT_HEADER = "A2A-Gateway-Grant"
 SCOPE_NAME = "Agent.Access"
 STATE_CALLER = "payment_hold.caller"
 CARD_PATH = "/.well-known/agent-card.json"
@@ -56,6 +58,9 @@ class Caller(User):
     user_id: str
     token: str = field(repr=False)
     delegation: str = field(repr=False)
+    # Specialists only (ADR 0016): what goes back to the A2A Gateway with their own calls.
+    chain: str = field(default="", repr=False)
+    grant: str = field(default="", repr=False)
 
     @property
     def is_authenticated(self) -> bool:
@@ -82,7 +87,12 @@ class TokenRules:
 class RequireUser:
     """Replaces the shared bearer of machine mode. The card stays readable."""
 
-    def __init__(self, app: ASGIApp, rules: TokenRules, key_for: KeyFor) -> None:
+    def __init__(
+        self, app: ASGIApp, rules: TokenRules, key_for: KeyFor, *, grants: bool = False
+    ) -> None:
+        """``grants``: under a task grant only messages carry the signed limits; reading a task
+        does not, and the executor refuses to work without them."""
+        self._grants = grants
         if not rules.audience or not rules.gateway_client_id:
             raise ValueError("user mode needs an audience and the gateway's client ID")
         self._app, self._rules, self._key_for = app, rules, key_for
@@ -90,7 +100,10 @@ class RequireUser:
     async def _caller(self, request: Request) -> Caller | None:
         scheme, _, token = request.headers.get("authorization", "").partition(" ")
         limits = request.headers.getlist(DELEGATION_HEADER)
-        if scheme.lower() != "bearer" or len(limits) != 1:
+        chain = request.headers.getlist(CHAIN_HEADER)
+        grant = request.headers.getlist(GRANT_HEADER)
+        enough = len(limits) == 1 or (self._grants and not limits)
+        if scheme.lower() != "bearer" or not enough or len(chain) > 1 or len(grant) > 1:
             return None
         try:
             claims = jwt.decode(
@@ -108,7 +121,14 @@ class RequireUser:
             return None  # app-only tokens have no scp
         if claims["azp"] != self._rules.gateway_client_id:
             return None
-        return Caller(str(claims["tid"]), str(claims["oid"]), token, limits[0])
+        return Caller(
+            str(claims["tid"]),
+            str(claims["oid"]),
+            token,
+            limits[0] if limits else "",
+            chain[0] if chain else "",
+            grant[0] if grant else "",
+        )
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "http" and scope["path"] != CARD_PATH:
@@ -124,7 +144,10 @@ class RequireUser:
 class UserContextBuilder(ServerCallContextBuilder):
     def build(self, request: Request) -> ServerCallContext:
         caller: Caller = request.state.caller
-        private = {"authorization", DELEGATION_HEADER.lower()}  # only in Caller, which hides them
+        # Only in Caller, which hides them.
+        private = {"authorization"} | {
+            h.lower() for h in (DELEGATION_HEADER, CHAIN_HEADER, GRANT_HEADER)
+        }
         headers = {k: v for k, v in request.headers.items() if k not in private}
         return ServerCallContext(user=caller, state={"headers": headers, STATE_CALLER: caller})
 
@@ -139,6 +162,7 @@ def user_tools(
     *,
     timeout: float = REPLY_SECONDS,
     transport: httpx2.AsyncBaseTransport | None = None,
+    names: Mapping[str, str] = USER_TOOLS,
 ) -> ConnectTools:
     @asynccontextmanager
     async def connect(trace_headers: dict[str, str]) -> AsyncIterator[CallTool]:
@@ -154,7 +178,7 @@ def user_tools(
             httpx2.AsyncClient(headers=headers, timeout=timeout, transport=transport) as http,
             Client(streamable_http_client(url, http_client=http), cache=None) as client,
         ):
-            yield tool_caller(client, USER_TOOLS)
+            yield tool_caller(client, names)
 
     return connect
 
@@ -187,7 +211,7 @@ def entra_exchange(
             )
         value = response.json().get("access_token") if response.status_code == 200 else None
         if not isinstance(value, str) or not value:
-            raise ExchangeFailed("Entra did not issue a token for the MCP Gateway")
+            raise ExchangeFailed("Entra did not issue a token for the next hop")
         return value
 
     return exchange

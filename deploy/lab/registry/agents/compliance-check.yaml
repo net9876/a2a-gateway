@@ -1,0 +1,20 @@
+# Specialist of the multi-hop payment review (ADR 0016), agents/payment_hold/specialist.py.
+# Works only for a signed-in user and only on an authorized task (registry tasks/).
+alias: compliance-check
+name: Compliance check
+owner: platform
+state: approved
+endpoint: http://a2agw-compliance-check/
+card_url: http://a2agw-compliance-check/.well-known/agent-card.json
+card_sha256: bc02291356681fbf69f21d34729cff7116d3ae62750a044038c18a3acc76bc04
+allowed_callers: [lab-fraud-check]
+user_roles: [A2a.Payments]
+requires_grant: true
+credential:
+  type: obo
+  scope: api://a2agw-compliance-check/Agent.Access
+delegation:
+  audience: api://mcpgw-lab
+  actor_env: A2AGW_COMPLIANCE_CHECK_CLIENT_ID
+  tools:
+    - minibank-policy-mcp.get_hold_policy

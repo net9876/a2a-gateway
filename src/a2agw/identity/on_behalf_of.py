@@ -146,13 +146,34 @@ class DelegationSigner:
         raw = self._key.public_key().public_bytes(Encoding.Raw, PublicFormat.Raw)
         return base64.urlsafe_b64encode(raw).rstrip(b"=").decode()
 
-    def sign(self, claims: dict[str, Any]) -> str:
+    @property
+    def issuer(self) -> str:
+        return self._issuer
+
+    def sign(self, claims: dict[str, Any], *, typ: str = ASSERTION_JWT_TYPE) -> str:
         return jwt.encode(
             {"iss": self._issuer, "jti": uuid.uuid4().hex, **claims},
             self._key,
             algorithm="EdDSA",
-            headers={"kid": self._key_id, "typ": ASSERTION_JWT_TYPE},
+            headers={"kid": self._key_id, "typ": typ},
         )
+
+    def verify(self, value: str, *, typ: str, audience: str) -> dict[str, Any] | None:
+        """Claims of a value this gateway signed, of this type and for this audience, unexpired;
+        None for anything else."""
+        try:
+            if jwt.get_unverified_header(value).get("typ") != typ:
+                return None
+            return jwt.decode(
+                value,
+                self._key.public_key(),
+                algorithms=["EdDSA"],
+                issuer=self._issuer,
+                audience=audience,
+                options={"require": ["exp", "iat", "iss", "aud", "jti"]},
+            )
+        except jwt.PyJWTError:
+            return None
 
 
 class UserIdentity:
@@ -173,6 +194,10 @@ class UserIdentity:
         # (tenant, user, acting client, scope): one user never gets another's token.
         self._cache: dict[tuple[str, str, str, str], tuple[float, str]] = {}
 
+    @property
+    def signer(self) -> DelegationSigner | None:
+        return self._signer
+
     async def headers(
         self,
         principal: Principal,
@@ -182,7 +207,8 @@ class UserIdentity:
         chain_root: str,
         chain_expires: float,
     ) -> dict[str, str]:
-        """Empty for an agent that is not called with the user's identity."""
+        """Empty for an agent that is not called with the user's identity. For an agent that
+        needs a grant only the user's token: its limits come from the grant (ADR 0016)."""
         if agent.credential.type != "obo":
             return {}
         if (
@@ -227,7 +253,7 @@ class UserIdentity:
         chain_expires: float,
     ) -> dict[str, str]:
         rule = agent.delegation
-        if rule is None:
+        if rule is None or agent.requires_grant:
             return {}
         actor = rule.actor()
         if self._signer is None or actor is None:

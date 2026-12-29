@@ -8,7 +8,7 @@ locals {
     }, var.chat_enabled ? {
     A2AGW_CALLER_LAB_CHAT_ORCHESTRATOR_CLIENT_ID = azurerm_user_assigned_identity.chat[0].client_id
   } : {})
-  gateway_env = merge(local.callers_env, local.gateway_user_env, {
+  gateway_env = merge(local.callers_env, local.gateway_user_env, local.gateway_hop_env, {
     A2AGW_PUBLIC_URL                = local.public_url
     A2AGW_TENANT_ID                 = local.tenant_id
     A2AGW_AUDIENCES                 = jsonencode([azuread_application.gateway.client_id, "api://${azuread_application.gateway.client_id}"])

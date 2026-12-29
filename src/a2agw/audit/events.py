@@ -48,6 +48,18 @@ class AuditEvent:
     depth: int | None = None
     """Aliases on the delegation path, this call's target included."""
 
+    # Calls under a task grant only (ADR 0016): what was decided, for which resource, and by
+    # which node of the grant tree.
+    task: str | None = None
+    policy_version: int | None = None
+    resource: str | None = None
+    grant: str | None = None
+    """The grant this event is about: presented, refused or issued."""
+    parent_grant: str | None = None
+    holder: str | None = None
+    tool: str | None = None
+    detail: dict[str, Any] | None = None
+
     # Protected calls only (GRT-002): references and amounts, never the grants themselves.
     approval_id: str | None = None
     grant_ref: str | None = None

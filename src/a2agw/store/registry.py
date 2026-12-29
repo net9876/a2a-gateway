@@ -128,6 +128,7 @@ async def apply_all(
     result = ApplyResult()
     await _apply_callers(session, docs.callers, actor, result)
     await _apply_agents(session, docs.agents, actor, result)
+    await _apply_tasks(session, docs.tasks, actor, result)
     await cards.ensure(session, m.utcnow())  # REG-009: check new and changed cards next
     if result.changed:
         await bump(session)
@@ -166,6 +167,40 @@ async def _apply_callers(
             audit_change(session, actor, "caller.delete", name, _caller_view(row), None)
             await session.delete(row)
             result.changes.append(f"caller {name}: deleted (manifest removed)")
+
+
+async def _apply_tasks(
+    session: AsyncSession, docs: dict[str, dict[str, Any]], actor: str, result: ApplyResult
+) -> None:
+    """Task policies (ADR 0016). A changed or removed policy ends the grants made under it:
+    they name its digest, which is compared on every use."""
+    rows = {r.task: r for r in (await session.scalars(select(m.RegistryTask))).all()}
+
+    def view(row: m.RegistryTask) -> dict[str, Any]:
+        return {"manifest_hash": row.manifest_hash, "manifest": row.manifest}
+
+    for name, doc in sorted(docs.items()):
+        digest = manifest_hash(doc)
+        row = rows.get(name)
+        if row is not None and row.manifest_hash == digest:
+            continue
+        before = view(row) if row is not None else None
+        if row is None:
+            row = m.RegistryTask(task=name, manifest=doc, manifest_hash=digest)
+            session.add(row)
+        else:
+            if doc["version"] == row.manifest["version"]:
+                raise ApplyError(f"task {name}: a changed policy needs a new version")
+            row.manifest, row.manifest_hash, row.updated_at = doc, digest, m.utcnow()
+        await session.flush()
+        verb = "create" if before is None else "update"
+        audit_change(session, actor, f"task.{verb}", name, before, view(row))
+        result.changes.append(f"task {name}: {verb}d")
+    for name, row in sorted(rows.items()):
+        if name not in docs:
+            audit_change(session, actor, "task.delete", name, view(row), None)
+            await session.delete(row)
+            result.changes.append(f"task {name}: deleted (policy removed)")
 
 
 async def _retired_by_absence(session: AsyncSession, alias: str) -> bool:
@@ -240,7 +275,8 @@ async def load(session: AsyncSession) -> Snapshot:
     for doc in agents.values():
         if doc.get("state") == "retired":
             doc["allowed_callers"] = [c for c in doc.get("allowed_callers", []) if c in callers]
-    registry = build_registry(Documents(agents=agents, callers=callers))
+    tasks = {r.task: dict(r.manifest) for r in (await session.scalars(select(m.RegistryTask)))}
+    registry = build_registry(Documents(agents=agents, callers=callers, tasks=tasks))
     rows = await active(session)
     suspended = Suspensions(
         agents=frozenset(s.target for s in rows if s.kind == "agent"),

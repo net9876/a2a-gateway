@@ -1,0 +1,5 @@
+# The MCP Gateway as itself (managed identity, app role A2a.Grants): it asks whether a task grant
+# still covers a tool call, POST /v1/grants/authorize (ADR 0016). No agent lists it as a caller.
+name: lab-mcp-gateway
+description: MCP Gateway asking about task grants.
+client_id_env: A2AGW_CALLER_LAB_MCP_GATEWAY_CLIENT_ID

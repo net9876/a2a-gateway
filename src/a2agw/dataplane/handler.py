@@ -51,6 +51,7 @@ from a2a.types import (
     TaskNotFoundError,
     TaskPushNotificationConfig,
     TaskStatusUpdateEvent,
+    UnsupportedOperationError,
 )
 from a2a.utils.constants import (
     DEFAULT_LIST_TASKS_PAGE_SIZE,
@@ -59,6 +60,7 @@ from a2a.utils.constants import (
     VERSION_HEADER,
 )
 from a2a.utils.errors import A2AError
+from google.protobuf.json_format import MessageToDict
 from google.protobuf.message import Message as ProtoMessage
 from opentelemetry.trace import Span
 
@@ -70,6 +72,7 @@ from a2agw.grants.decision import AUTHORIZATION_KEY, HANDOFF_KEY
 from a2agw.grants.enforce import DecisionView, GrantEnforcer, GrantRefused, unavailable
 from a2agw.identity.principal import Principal
 from a2agw.registry.manifests import AgentManifest
+from a2agw.taskgrants.service import GrantError, Held, TaskGrants
 from a2agw.tasks.ownership import Owner, OwnershipStore, may_use_context, owns_task
 
 log = logging.getLogger(__name__)
@@ -81,6 +84,9 @@ STATE_BINDING = "a2agw.binding"
 STATE_CHAIN = "a2agw.chain"
 STATE_OUTBOUND = "a2agw.outbound_headers"
 """Extra headers for the downstream call, set by the route (never caller headers)."""
+STATE_HELD = "a2agw.task_grant"
+"""The caller's grant, when the call belongs to an authorized task (ADR 0016)."""
+STATE_PERMISSIONS = "a2agw.requested_permissions"
 SCAN_INLINE_BYTES = 32 * 1024
 """Larger messages are scanned for secrets off the event loop (SEC-005)."""
 LIST_FANOUT = 8
@@ -114,6 +120,8 @@ class _Call:
     span: Span
     trace_headers: dict[str, str]
     actions: dlp.DlpActions
+    held: Held | None = None
+    bound: set[str] = field(default_factory=set[str])
     request_scan: dlp.Scan = field(default_factory=dlp.Scan)
     response_scan: dlp.Scan = field(default_factory=dlp.Scan)
 
@@ -175,7 +183,9 @@ class RoutingRequestHandler(RequestHandler):
         stream_idle_timeout: float = 300.0,
         enforcer: GrantEnforcer | None = None,
         dlp_actions: dlp.DlpActions = _DEFAULT_DLP,
+        task_grants: TaskGrants | None = None,
     ) -> None:
+        self._grants = task_grants
         self._dlp = dlp_actions
         self._enforcer = enforcer
         self._ownership = ownership
@@ -240,6 +250,11 @@ class RoutingRequestHandler(RequestHandler):
         chain = context.state.get(STATE_CHAIN)
         if isinstance(chain, Chain):
             event.root_id, event.depth = chain.root, chain.depth
+        held = context.state.get(STATE_HELD)
+        if isinstance(held, Held):
+            view = held.audit()
+            event.task, event.policy_version = view["task"], view["policy_version"]
+            event.resource, event.grant = view["resource"], view["grant"]
         tracing.annotate(method=method)
         span, trace_headers = tracing.start_downstream(event.alias or "", method)
         return _Call(
@@ -247,6 +262,7 @@ class RoutingRequestHandler(RequestHandler):
             started=time.perf_counter(),
             span=span,
             trace_headers=trace_headers,
+            held=held if isinstance(held, Held) else None,
             actions=self._actions(agent.manifest)
             if isinstance(agent, ResolvedAgent)
             else self._dlp,
@@ -287,7 +303,7 @@ class RoutingRequestHandler(RequestHandler):
         if found.count and call.actions.response == "block":
             raise _DlpBlocked("response", found)
 
-    async def _record(self, owner: Owner, task_id: str, context_id: str) -> None:
+    async def _record(self, owner: Owner, task_id: str, context_id: str, call: _Call) -> None:
         if task_id and not await self._ownership.claim_task(task_id, owner, context_id):
             # The agent returned a task ID that belongs to another caller. Never show it.
             log.error("agent %s returned a task owned by another caller", owner.alias)
@@ -295,6 +311,42 @@ class RoutingRequestHandler(RequestHandler):
         if context_id and not await self._ownership.claim_context(context_id, owner):
             log.error("agent %s returned a context owned by another caller", owner.alias)
             raise _invalid_response()
+        if task_id and call.held is not None and task_id not in call.bound:
+            await self._task_grants().bind_task(call.held, owner.alias, task_id)
+            call.bound.add(task_id)
+
+    def _task_grants(self) -> TaskGrants:
+        if self._grants is None:
+            raise GrantError("grants_unavailable", 503)
+        return self._grants
+
+    async def _owns(self, task_id: str, owner: Owner, call: _Call) -> bool:
+        """TSK-002, and under a task grant also: opened with this very grant (ADR 0016)."""
+        if not await owns_task(self._ownership, task_id, owner):
+            return False
+        return call.held is None or await self._task_grants().owns_task(
+            call.held, owner.alias, task_id
+        )
+
+    async def _issue(
+        self, params: SendMessageRequest, context: ServerCallContext, call: _Call
+    ) -> None:
+        """The grants for this hop, derived from the caller's; last step before the agent."""
+        if call.held is None:
+            return
+        principal, _ = self._owner(context)
+        issued = await self._task_grants().issue(
+            call.held,
+            principal,
+            self._agent(context).manifest,
+            message_id=params.message.message_id,
+            message=MessageToDict(params.message),
+            requested=context.state.get(STATE_PERMISSIONS),
+        )
+        outbound = cast(dict[str, str], context.state.get(STATE_OUTBOUND) or {})
+        context.state[STATE_OUTBOUND] = {**outbound, **issued.headers}
+        call.event.parent_grant, call.event.grant = call.held.grant_id, issued.a2a_id
+        call.event.detail = {"mcp_grant": issued.mcp_id}
 
     async def _check_message(self, params: SendMessageRequest, owner: Owner, call: _Call) -> None:
         msg = params.message
@@ -303,8 +355,10 @@ class RoutingRequestHandler(RequestHandler):
         if params.configuration.HasField("task_push_notification_config"):
             # The agent would post task content to an address the caller chose (PROTO-003).
             raise PushNotificationNotSupportedError()
-        if msg.task_id and not await owns_task(self._ownership, msg.task_id, owner):
+        if msg.task_id and not await self._owns(msg.task_id, owner, call):
             raise _not_found()
+        if call.held is not None and msg.context_id and not msg.task_id:
+            raise _not_found()  # a context may hold what another task was allowed to see
         if msg.context_id and not await may_use_context(self._ownership, msg.context_id, owner):
             raise _not_found()
 
@@ -355,6 +409,16 @@ class RoutingRequestHandler(RequestHandler):
             self._annotate(call.event, exc.view)
             call.finish(self._audit, "authorization_denied", "deny")
             return InvalidRequestError(message=f"authorization_denied: {exc.code}")
+        if isinstance(exc, GrantError):
+            call.event.policy_id, call.event.reason = "a2agw.task_grant", exc.code
+            call.event.detail = exc.detail or None
+            if exc.status == 503:
+                call.finish(self._audit, "grants_unavailable", "error")
+                return InternalError(message="Task grants cannot be checked right now")
+            call.finish(self._audit, "authorization_denied", "deny")
+            if exc.status == 404:
+                return _not_found()
+            return InvalidRequestError(message=f"authorization_denied: {exc.code}")
         if isinstance(exc, TimeoutError | A2AClientTimeoutError):
             call.finish(self._audit, "downstream_timeout", "error")
             return _downstream_failure()
@@ -383,6 +447,7 @@ class RoutingRequestHandler(RequestHandler):
             await self._check_message(params, owner, call)
             await self._inspect_request(params, context, call)
             self._authorize(params, context, call)
+            await self._issue(params, context, call)
             result: Task | Message | None = None
             client = self._agent(context).client
             options = self._client_context(context, call, stream=False)
@@ -390,10 +455,10 @@ class RoutingRequestHandler(RequestHandler):
                 async for event in client.send_message(params, context=options):
                     if event.HasField("task"):
                         result = event.task
-                        await self._record(owner, result.id, result.context_id)
+                        await self._record(owner, result.id, result.context_id, call)
                     elif event.HasField("message"):
                         result = event.message
-                        await self._record(owner, result.task_id, result.context_id)
+                        await self._record(owner, result.task_id, result.context_id, call)
                     break
             if result is None:
                 raise _invalid_response()
@@ -417,6 +482,7 @@ class RoutingRequestHandler(RequestHandler):
             await self._check_message(params, owner, call)
             await self._inspect_request(params, context, call)
             self._authorize(params, context, call)
+            await self._issue(params, context, call)
         except Exception as exc:
             raise self._fail(call, exc) from None
         upstream = self._agent(context).stream_client.send_message(
@@ -432,7 +498,7 @@ class RoutingRequestHandler(RequestHandler):
         call.event.task_id = params.id
         try:
             _, owner = self._owner(context)
-            if not await owns_task(self._ownership, params.id, owner):
+            if not await self._owns(params.id, owner, call):
                 raise _not_found()
         except Exception as exc:
             raise self._fail(call, exc) from None
@@ -472,7 +538,7 @@ class RoutingRequestHandler(RequestHandler):
                     context_id = item.artifact_update.context_id
                 else:
                     continue
-                await self._record(owner, task_id, context_id)
+                await self._record(owner, task_id, context_id, call)
                 call.event.task_id = task_id or call.event.task_id
                 call.event.context_id = context_id or call.event.context_id
                 await self._inspect_response(event, call)
@@ -501,7 +567,7 @@ class RoutingRequestHandler(RequestHandler):
         call.event.task_id = params.id
         try:
             _, owner = self._owner(context)
-            if not await owns_task(self._ownership, params.id, owner):
+            if not await self._owns(params.id, owner, call):
                 raise _not_found()
             task = await self._bounded(
                 self._agent(context).client.get_task(
@@ -522,7 +588,7 @@ class RoutingRequestHandler(RequestHandler):
         call.event.task_id = params.id
         try:
             _, owner = self._owner(context)
-            if not await owns_task(self._ownership, params.id, owner):
+            if not await self._owns(params.id, owner, call):
                 raise _not_found()
             task = await self._bounded(
                 self._agent(context).client.cancel_task(
@@ -549,6 +615,8 @@ class RoutingRequestHandler(RequestHandler):
         call = self._start(context, "ListTasks")
         try:
             _, owner = self._owner(context)
+            if call.held is not None:  # it would list the user's other tasks too
+                raise UnsupportedOperationError(message="Not available under a task grant")
             limit = params.page_size or DEFAULT_LIST_TASKS_PAGE_SIZE
             if limit < 0:
                 raise InvalidParamsError(message="pageSize must be positive")

@@ -1,0 +1,20 @@
+# Specialist of the multi-hop payment review (ADR 0016), agents/payment_hold/specialist.py.
+# Works only for a signed-in user and only on an authorized task (registry tasks/).
+alias: payment-lead
+name: Payment review lead
+owner: platform
+state: approved
+endpoint: http://a2agw-payment-lead/
+card_url: http://a2agw-payment-lead/.well-known/agent-card.json
+card_sha256: 4f63fd911a54dcbdc3f7918d1e03766c94d7256048f91cccd15d5ccd70fcb23f
+allowed_callers: [lab-chat-user]
+user_roles: [A2a.Payments]
+requires_grant: true
+credential:
+  type: obo
+  scope: api://a2agw-payment-lead/Agent.Access
+delegation:
+  audience: api://mcpgw-lab
+  actor_env: A2AGW_PAYMENT_LEAD_CLIENT_ID
+  tools:
+    - minibank-payments.get_payment

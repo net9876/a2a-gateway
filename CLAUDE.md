@@ -22,21 +22,24 @@ uv run a2agw audit export --to ./audit-export && uv run a2agw audit verify-expor
 MSYS_NO_PATHCONV=1 docker run --rm -v "$PWD/policies:/p" openpolicyagent/opa:1.23.2 test /p -v   # Rego tests
 A2AGW_TEST_OPA_URL=http://localhost:8181 uv run pytest tests/test_policy.py   # parity with a running OPA
 uv run python scripts/e2e_user_identity.py --mcp-gateway ../mcp-gateway   # user identity through both gateways (docs/user-identity.md)
+uv run python scripts/e2e_multi_hop.py --mcp-gateway ../mcp-gateway   # one task across three agents (docs/multi-hop.md)
+uv run a2agw grants show|revoke <id>   # one task's grant tree
 uv run python scripts/load_test.py   # gateway overhead, about a minute (docs/load-test.md)
 A2AGW_TEST_INTEROP=js,go uv run pytest tests/interop   # other SDKs; set-up in test_interop.py
-A2AGW_TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest tests/test_store.py tests/test_registry_db.py tests/test_agent_cards.py   # SQL tests on PostgreSQL
+A2AGW_TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest tests/test_store.py tests/test_registry_db.py tests/test_agent_cards.py tests/test_task_grants.py   # SQL tests on PostgreSQL
 ```
 
 ## Layout
 
-`src/a2agw/`: `admin/` (admin API), `store/` (database, migrations, registry apply and kill switch), `dataplane/` (routes, routing `RequestHandler`, downstream clients and card cache, background card checks, delegation chain, admission, tracing), `telemetry.py` (OTLP export), `identity/` (Entra tokens, on-behalf-of and signed limits), `policy/` (allow-list; OPA in M2), `tasks/` (ownership store), `grants/` (signed approvals and grants, ADR 0009), `registry/` (manifests, card pin and rewrite), `audit/`. Manifests in `registry/`, fixture agent in `examples/`. `agents/payment_hold/`: the first real agent (ADR 0007), its own image and dependency group; it must not import `a2agw`. `agents/chat_orchestrator/`: chat page and orchestrator, a caller of the gateway under the same rules (ADR 0013, `docs/chat-orchestrator.md`). `examples/refund_demo/`: mock-payment demo with receipts, review and trace viewer (`docs/refund-demo.md`); its tests put `examples/` on the path.
+`src/a2agw/`: `admin/` (admin API), `store/` (database, migrations, registry apply and kill switch), `dataplane/` (routes, routing `RequestHandler`, downstream clients and card cache, background card checks, delegation chain, admission, tracing), `telemetry.py` (OTLP export), `identity/` (Entra tokens, on-behalf-of and signed limits), `policy/` (allow-list; OPA in M2), `tasks/` (ownership store), `grants/` (signed approvals and grants, ADR 0009), `taskgrants/` (task policies and the grant tree, ADR 0016), `registry/` (manifests, card pin and rewrite), `audit/`. Manifests in `registry/`, fixture agent in `examples/`. `agents/payment_hold/`: the first real agent (ADR 0007), its own image and dependency group; it must not import `a2agw`; `specialist.py` there runs the three multi-hop agents. `agents/chat_orchestrator/`: chat page and orchestrator, a caller of the gateway under the same rules (ADR 0013, `docs/chat-orchestrator.md`). `examples/refund_demo/`: mock-payment demo with receipts, review and trace viewer (`docs/refund-demo.md`); its tests put `examples/` on the path.
 
 ## Rules (do not relax without the owner)
 
 - Never forward the caller's token or cookies downstream (IDN-003, SEC-001). No tokens or message content in logs, audit or errors (IDN-004).
 - Default deny. Unknown, not approved and forbidden agents all answer 404; foreign tasks/contexts answer TaskNotFound (AUZ-001, TSK-002/003).
 - Downstream URLs come only from manifests, never from cards (SEC-002).
-- The gateway sends two headers of its own downstream, both signed: `A2A-Gateway-Chain` (DLG-001, ADR 0003) and, to agents with credential `obo` only, `A2A-Gateway-Delegation` with a token exchanged for the user (IDN-006, ADR 0015). If the exchange fails the call fails, never app-only; a caller's chain is accepted only from the caller whose manifest `agent:` is its holder.
+- The gateway sends three headers of its own downstream, all signed: `A2A-Gateway-Chain` (DLG-001, ADR 0003) and, to agents with credential `obo` only, `A2A-Gateway-Delegation` with a token exchanged for the user (IDN-006, ADR 0015). If the exchange fails the call fails, never app-only; a caller's chain is accepted only from the caller whose manifest `agent:` is its holder. The third, `A2A-Gateway-Grant` (AUZ-006, ADR 0016), goes only to agents with `requires_grant`: grants only shrink, the database decides, no database means no call, and an agent calling for a user starts nothing.
+- A task policy (`registry/tasks/`) changes only with a new `version`. Text and model output never grant anything (AUZ-004).
 - Nothing deployment-specific in `src/`; the repo is publish-safe at every commit (no secrets, GUIDs, emails, internal hostnames). CI runs gitleaks with a GUID rule.
 - Small PRs, one milestone task each, requirement IDs in the PR body, tests marked `@pytest.mark.req("ID")`. Never push to `main` directly. Conventional commit prefixes.
 - No Azure resources until the owner approves M4.

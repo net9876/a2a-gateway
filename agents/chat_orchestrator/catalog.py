@@ -27,14 +27,30 @@ class Skill:
 
 
 @dataclass(frozen=True, slots=True)
+class TaskType:
+    """A task this user may start with the agent. The gateway authorizes it (ADR 0016)."""
+
+    task: str
+    description: str
+    resource_type: str
+
+
+@dataclass(frozen=True, slots=True)
 class AgentOption:
     alias: str
     name: str
     description: str = ""
     skills: tuple[Skill, ...] = ()
+    tasks: tuple[TaskType, ...] = ()
+    """Not empty: the agent works only on one of these tasks, never on a plain message."""
 
     def for_model(self) -> dict[str, Any]:
+        tasks = [
+            {"task_type": t.task, "description": t.description, "resource": t.resource_type}
+            for t in self.tasks
+        ]
         return {
+            **({"tasks": tasks} if tasks else {}),
             "alias": self.alias,
             "name": self.name,
             "description": self.description,
@@ -87,5 +103,12 @@ def parse_catalog(doc: object) -> dict[str, AgentOption]:
             name=_text(item.get("name")) or alias,
             description=_text(item.get("description")),
             skills=tuple(_skill(s) for s in _dicts(item.get("skills"), MAX_SKILLS)),
+            tasks=tuple(
+                TaskType(
+                    _text(t.get("task")), _text(t.get("description")), _text(t.get("resource_type"))
+                )
+                for t in _dicts(item.get("tasks"), MAX_SKILLS)
+                if _text(t.get("task"))
+            ),
         )
     return out

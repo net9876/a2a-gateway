@@ -42,7 +42,7 @@ from a2agw.identity.on_behalf_of import (
     Exchanged,
     IdentityError,
 )
-from a2agw.registry.manifests import ManifestError, Registry, load_registry, parse_caller
+from a2agw.registry.manifests import Registry, load_registry, parse_caller
 
 from .conftest import AUDIENCE, CHAIN_KEY, GATEWAY, ISSUER, Keys, msg_v10
 
@@ -708,10 +708,11 @@ def test_sessions_of_plain_sign_in_last_as_before() -> None:
     assert sessions.get(cookie) is not None
 
 
-def test_a_caller_that_runs_an_agent_cannot_act_for_users() -> None:
+def test_a_caller_that_runs_an_agent_for_users_is_marked_as_delegated() -> None:
+    """It may exist since ADR 0016, but only continues tasks: tests/test_task_grants.py."""
     doc = {"name": "agent-caller", "client_id_env": "X", "agent": "echo", "on_behalf_of": True}
-    with pytest.raises(ManifestError, match="cannot act for users"):
-        parse_caller("x", doc)
+    assert parse_caller("x", doc).delegated_agent
+    assert not parse_caller("x", {**doc, "on_behalf_of": False}).delegated_agent
 
 
 def test_cli_prints_the_public_key_only(

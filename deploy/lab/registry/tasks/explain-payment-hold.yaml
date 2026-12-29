@@ -1,0 +1,50 @@
+# Task Authorization Policy (ADR 0016). Default deny: a permission, path, tool or argument that is
+# not written here does not exist for this task. Every change needs a new version and ends the
+# grants made under the old one.
+task: explain-payment-hold
+version: 1
+owner: platform
+description: Explain why one payment is on hold, with its risk signals and the policy. Read-only.
+initiators: [lab-chat-user]
+approval: none
+resource:
+  type: payment
+  pattern: PAY-[0-9]{4}
+# The user asks for something else as well: ask back, never guess.
+conflicting_words: [release, unblock, refund, reverse, approve, cancel, pay, send, transfer]
+permissions:
+  payment.hold.read: {user_roles: [A2a.Payments]}
+  payment.risk.read: {user_roles: [A2a.Payments]}
+  compliance.policy.read: {user_roles: [A2a.Payments]}
+paths:
+  - from: lab-chat-user
+    to: payment-lead
+    permissions: [payment.hold.read, payment.risk.read, compliance.policy.read]
+  - from: payment-lead
+    to: fraud-check
+    permissions: [payment.risk.read, compliance.policy.read]
+  - from: fraud-check
+    to: compliance-check
+    permissions: [compliance.policy.read]
+tools:
+  - agent: payment-lead
+    permission: payment.hold.read
+    tool: minibank-payments.get_payment
+    arguments: {payment_id: {resource: true}}
+    max_calls: 1
+  - agent: fraud-check
+    permission: payment.risk.read
+    tool: minibank-payments.get_risk_signals
+    arguments: {payment_id: {resource: true}}
+    max_calls: 1
+  - agent: compliance-check
+    permission: compliance.policy.read
+    tool: minibank-policy-mcp.get_hold_policy
+    arguments: {reason_code: {one_of: [BEN_VERIFICATION]}}
+    max_calls: 1
+budget:
+  seconds: 600      # agents, gateways and tool servers may all start from zero
+  depth: 3
+  fanout: 2
+  agent_calls: 4
+  tool_calls: 4

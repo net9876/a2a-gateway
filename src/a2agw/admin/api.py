@@ -14,6 +14,8 @@ merged into the gateway's ``registry/``, and switch agents or callers off and on
     POST   /admin/v1/suspensions         {"kind": "agent" | "caller", "target", "reason"}
     DELETE /admin/v1/suspensions/{id}    reinstate
     POST   /admin/v1/manifests/apply     {"dry_run": bool}
+    GET    /admin/v1/task-grants/{id}    grant tree of a task root: status and what was spent
+    POST   /admin/v1/task-grants/{id}/revoke  {"reason"}: a root ID ends the task, a grant ID a branch
     GET    /admin/v1/changes?limit=50    recent admin_audit rows, newest first
 """
 
@@ -40,6 +42,7 @@ from a2agw.store import cards
 from a2agw.store import registry as store
 from a2agw.store.db import transaction
 from a2agw.store.sync import RegistrySync
+from a2agw.taskgrants.service import GrantError
 
 ADMIN_ROLE = "A2a.Admin"
 MAX_CHANGES = 500
@@ -107,6 +110,8 @@ def admin_routes(deps: AdminDeps) -> list[Route]:
                 return _error(403, "forbidden", msg)
             try:
                 return await handler(request, principal)
+            except GrantError as exc:
+                return _error(exc.status, exc.code, "task grant request refused")
             except store.NotFound as exc:
                 return _error(404, "not_found", str(exc))
             except (store.RegistryStoreError, ManifestError) as exc:
@@ -198,6 +203,16 @@ def admin_routes(deps: AdminDeps) -> list[Route]:
             out["skipped"] = result.skipped
         return JSONResponse(out)
 
+    async def show_grants(request: Request, _: Principal) -> Response:
+        return JSONResponse(await gw.task_grants.tree(request.path_params["id"]))
+
+    async def revoke_grant(request: Request, p: Principal) -> Response:
+        reason = str((await _body(request)).get("reason", ""))
+        ended = await gw.task_grants.revoke(
+            request.path_params["id"], actor=actor(p), reason=reason
+        )
+        return JSONResponse({"revoked": ended})
+
     async def list_changes(request: Request, _: Principal) -> Response:
         raw = request.query_params.get("limit", "50")
         if not raw.isdigit() or not 1 <= int(raw) <= MAX_CHANGES:
@@ -222,5 +237,13 @@ def admin_routes(deps: AdminDeps) -> list[Route]:
             methods=["DELETE"],
         ),
         Route("/admin/v1/manifests/apply", guarded("manifests.apply", apply), methods=["POST"]),
+        Route(
+            "/admin/v1/task-grants/{id}", guarded("task_grants.show", show_grants), methods=["GET"]
+        ),
+        Route(
+            "/admin/v1/task-grants/{id}/revoke",
+            guarded("task_grants.revoke", revoke_grant),
+            methods=["POST"],
+        ),
         Route("/admin/v1/changes", guarded("changes.list", list_changes), methods=["GET"]),
     ]
