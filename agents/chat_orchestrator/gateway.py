@@ -47,13 +47,19 @@ _INVALID_AGENT_RESPONSE = -32006
 _NOT_RUN = {-32700, -32600, -32601, -32602, -32003, -32004, -32005, -32009}
 """The gateway or the agent's server refused the request before the agent worked on it."""
 
+GRANT_HEADER = "A2A-Gateway-Grant"
+
 # HTTP errors the gateway itself writes before anything is sent to the agent.
 _BEFORE_AGENT = {"agent_unavailable", "policy_unavailable", "admission_unavailable"}
 
 
 class GatewayError(Exception):
-    def __init__(self, code: str, sent: Sent, retry_after: float | None = None) -> None:
+    def __init__(
+        self, code: str, sent: Sent, retry_after: float | None = None, reason: str | None = None
+    ) -> None:
         super().__init__(code)
+        self.reason = reason
+        """Why the gateway wants the user asked back (``needs_clarification``)."""
         self.code = code
         self.sent: Sent = sent
         self.retry_after = retry_after
@@ -149,8 +155,9 @@ def _retry_after(resp: httpx.Response) -> float:
 
 
 def _http_error(resp: httpx.Response) -> GatewayError:
+    body: Any = None
     try:
-        body: Any = resp.json()
+        body = resp.json()
         error = cast(dict[str, Any], body).get("error") if isinstance(body, dict) else None
     except ValueError:
         error = None
@@ -160,7 +167,14 @@ def _http_error(resp: httpx.Response) -> GatewayError:
         return GatewayError("not_available", "no")
     if resp.status_code == 429:
         return GatewayError("rate_limited", "no", _retry_after(resp))
-    if resp.status_code in (400, 403, 413):
+    if error == "clarification_required":  # ADR 0016
+        why = cast(dict[str, Any], body).get("reason")
+        return GatewayError("needs_clarification", "no", reason=str(why))
+    if error in ("approval_required", "task_not_allowed", "grants_unavailable"):
+        return GatewayError(str(error), "no")
+    if isinstance(error, str) and error.startswith(("grant_", "policy_changed")):
+        return GatewayError("task_ended", "no")
+    if resp.status_code in (400, 403, 409, 413):
         return GatewayError("refused", "no")
     if error == "user_token_unavailable":  # ADR 0015: refused before the agent was called
         return GatewayError("gateway_sign_in", "no")
@@ -220,6 +234,7 @@ class GatewayClient:
         *,
         task_id: str | None = None,
         context_id: str | None = None,
+        grant: str | None = None,
     ) -> Reply:
         """SendMessage, once. ``returnImmediately``: the agent answers with the task and works
         on, so no request has to stay open for minutes; :meth:`get_task` reads the result."""
@@ -233,22 +248,53 @@ class GatewayClient:
         if context_id:
             message["contextId"] = context_id
         params = {"message": message, "configuration": {"returnImmediately": True}}
-        reply = parse_reply(await self._rpc(alias, "SendMessage", params))
+        reply = parse_reply(await self._rpc(alias, "SendMessage", params, grant))
         if task_id and reply.task_id not in (None, task_id):
             raise GatewayError("invalid_answer", "yes")
         return reply
 
-    async def get_task(self, alias: str, task_id: str) -> Reply:
-        reply = parse_task(await self._rpc(alias, "GetTask", {"id": task_id}))
+    async def start_task(
+        self, task_type: str, resource_type: str, resource_id: str, user_text: str
+    ) -> str:
+        """Has the gateway authorize one task for this user (ADR 0016); returns the root grant.
+        ``user_text`` is what the user wrote, never the model's version of it."""
+        body = {
+            "task": task_type,
+            "resource": {"type": resource_type, "id": resource_id},
+            "message": user_text,
+            "request_id": uuid.uuid4().hex,
+        }
+        headers = await self._headers()
+        try:
+            resp = await self._http.post(
+                f"{self._base}/v1/task-requests", json=body, headers=headers
+            )
+            if resp.status_code != 201:
+                raise _http_error(resp)
+            grant: Any = resp.json().get("grant")
+        except httpx.HTTPError:
+            raise GatewayError("unreachable", "no") from None
+        except (ValueError, AttributeError):
+            grant = None
+        if not isinstance(grant, str) or not grant:
+            raise GatewayError("invalid_answer", "no")
+        return grant
+
+    async def get_task(self, alias: str, task_id: str, grant: str | None = None) -> Reply:
+        reply = parse_task(await self._rpc(alias, "GetTask", {"id": task_id}, grant))
         if reply.task_id != task_id:
             raise GatewayError("invalid_answer", "yes")
         return reply
 
-    async def _rpc(self, alias: str, method: str, params: dict[str, Any]) -> dict[str, Any]:
+    async def _rpc(
+        self, alias: str, method: str, params: dict[str, Any], grant: str | None = None
+    ) -> dict[str, Any]:
         if not ALIAS.match(alias):
             raise GatewayError("not_available", "no")
         body = {"jsonrpc": "2.0", "id": uuid.uuid4().hex, "method": method, "params": params}
         headers = await self._headers()
+        if grant:
+            headers[GRANT_HEADER] = grant
         try:
             resp = await self._http.post(f"{self._base}/agents/{alias}", json=body, headers=headers)
         except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout):

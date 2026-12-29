@@ -1,0 +1,7 @@
+# The agent fraud-check calling on for its user (ADR 0016). It can start nothing: every call needs the
+# grant and the chain it was given. Same Entra application as the agent itself.
+name: lab-fraud-check
+description: Agent fraud-check on behalf of the user of its task.
+client_id_env: A2AGW_FRAUD_CHECK_CLIENT_ID
+agent: fraud-check
+on_behalf_of: true

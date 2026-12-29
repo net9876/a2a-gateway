@@ -14,7 +14,7 @@ from a2a.client.card_resolver import parse_agent_card
 
 from a2agw.config import Settings
 from a2agw.registry.cards import card_pin
-from a2agw.registry.manifests import ManifestError, load_registry
+from a2agw.registry.manifests import ManifestError, Registry, load_registry
 from a2agw.registry.signatures import SignatureRejected, verify_card
 
 
@@ -49,7 +49,8 @@ def _validate(_args: argparse.Namespace) -> int:
     except ManifestError as e:
         print(f"invalid: {e}", file=sys.stderr)
         return 1
-    print(f"ok: {len(reg.agents)} agents, {len(reg.callers)} callers")
+    tasks = f", {len(reg.tasks)} task policies" if reg.tasks else ""
+    print(f"ok: {len(reg.agents)} agents, {len(reg.callers)} callers{tasks}")
     return 0
 
 
@@ -166,11 +167,38 @@ async def _cards(args: argparse.Namespace) -> int:
         await engine.dispose()
 
 
+def _no_registry() -> Registry:
+    return Registry(agents={}, callers={})
+
+
+async def _grants(args: argparse.Namespace) -> int:
+    """Task grant trees (ADR 0016): review one, end a task or a branch."""
+    from a2agw.store.db import make_engine, sessionmaker
+    from a2agw.taskgrants.service import GrantError, TaskGrants
+
+    engine = make_engine(_database_url())
+    grants = TaskGrants(sessionmaker(engine), None, _no_registry)
+    try:
+        if args.action == "show":
+            out: object = await grants.tree(args.id)
+        else:
+            ended = await grants.revoke(args.id, actor=_cli_actor(), reason=args.reason)
+            out = {"revoked": ended}
+        print(json.dumps(out, indent=2))
+        return 0
+    except GrantError as exc:
+        print(f"error: {exc.code}", file=sys.stderr)
+        return 1
+    finally:
+        await engine.dispose()
+
+
 async def _prune(days: int | None) -> int:
     from datetime import timedelta
 
     from a2agw.dataplane.admission import SqlAdmissionStore
     from a2agw.store.db import make_engine, sessionmaker
+    from a2agw.taskgrants.service import TaskGrants
     from a2agw.tasks.sql import SqlOwnershipStore
 
     keep = days if days is not None else Settings().task_retention_days
@@ -178,9 +206,11 @@ async def _prune(days: int | None) -> int:
     try:
         removed = await SqlOwnershipStore(engine).prune(datetime.now(UTC) - timedelta(days=keep))
         expired = await SqlAdmissionStore(sessionmaker(engine)).prune()
+        roots = await TaskGrants(sessionmaker(engine), None, _no_registry).prune(keep)
     finally:
         await engine.dispose()
     print(f"removed {removed} ownership records older than {keep} days")
+    print(f"removed {roots} task grant trees that expired more than {keep} days ago")
     print(f"removed {expired} expired admission budgets and leases")
     return 0
 
@@ -342,6 +372,13 @@ def main(argv: list[str] | None = None) -> int:
     tasks = sub.add_parser("tasks", help="ownership store maintenance")
     tasks.add_argument("action", choices=["prune"])
     tasks.add_argument("--days", type=int, default=None, help="keep this many days")
+    grants = sub.add_parser("grants", help="task grants (ADR 0016)")
+    gra = grants.add_subparsers(dest="action", required=True)
+    gsh = gra.add_parser("show", help="the grant tree of a task")
+    gsh.add_argument("id", help="root ID")
+    grv = gra.add_parser("revoke", help="end a task (root ID) or one branch (grant ID)")
+    grv.add_argument("id")
+    grv.add_argument("--reason", required=True)
     audit = sub.add_parser("audit", help="audit hash chain (AUD-002)")
     aud = audit.add_subparsers(dest="action", required=True)
     av = aud.add_parser("verify", help="recompute the hash chain in the database")
@@ -388,6 +425,8 @@ def main(argv: list[str] | None = None) -> int:
         return asyncio.run(_cards(args))
     if args.cmd == "audit":
         return asyncio.run(_audit(args))
+    if args.cmd == "grants":
+        return asyncio.run(_grants(args))
     if args.cmd == "tasks":
         return asyncio.run(_prune(args.days))
     return asyncio.run(_pin(args.alias))

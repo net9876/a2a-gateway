@@ -1,0 +1,20 @@
+# A protected action, written down so that it is visibly closed (ADR 0016). It needs an approval
+# from a verified source, and no such source exists yet: every request is refused with
+# approval_required. It grants no tool; explain-payment-hold can never become this task.
+task: release-payment
+version: 1
+owner: platform
+description: Release a held payment. Refused until a verified approval source exists.
+initiators: [lab-chat-user]
+approval: required
+resource:
+  type: payment
+  pattern: PAY-[0-9]{4}
+permissions:
+  payment.release: {user_roles: [A2a.Payments]}
+paths:
+  - from: lab-chat-user
+    to: payment-lead
+    permissions: [payment.release]
+tools: []
+budget: {seconds: 600, depth: 1, fanout: 1, agent_calls: 1, tool_calls: 1}

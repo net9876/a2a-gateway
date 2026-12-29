@@ -151,14 +151,16 @@ def extend(
     caller_agent: str | None,
     target: str,
     max_depth: int,
+    start: Chain | None = None,
 ) -> Chain | Rejection:
     """The chain for a call to ``target``, or why the call is refused.
 
     ``caller_agent`` is the alias the authenticated caller runs (its manifest's ``agent``),
-    None for users and for callers that are not agents.
+    None for users and for callers that are not agents. ``start`` replaces the new root of a call
+    that belongs to an authorized task (ADR 0016).
     """
     if header is None:
-        inbound = signer.new_root(caller_agent)
+        inbound = start or signer.new_root(caller_agent)
     else:
         decoded = signer.decode(header)
         if isinstance(decoded, Rejection):

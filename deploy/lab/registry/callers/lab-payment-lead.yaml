@@ -1,0 +1,7 @@
+# The agent payment-lead calling on for its user (ADR 0016). It can start nothing: every call needs the
+# grant and the chain it was given. Same Entra application as the agent itself.
+name: lab-payment-lead
+description: Agent payment-lead on behalf of the user of its task.
+client_id_env: A2AGW_PAYMENT_LEAD_CLIENT_ID
+agent: payment-lead
+on_behalf_of: true

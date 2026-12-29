@@ -1,18 +1,20 @@
 """HTTP endpoints: per-agent card, JSON-RPC and HTTP+JSON (D1, D12), agent listing, health.
 
-Order on every agent endpoint: authenticate (401) → policy (unknown and denied are both 404,
-AUZ-001) → delegation chain for calls (400/403, DLG-001) → resolve the pinned card (503 if
+Order on every agent endpoint: authenticate (401) → for an agent that calls on for its user, the
+task grant it holds (403, ADR 0016) → policy (unknown and denied are both 404, AUZ-001) → task
+path (404) → delegation chain for calls (400/403, DLG-001) → resolve the pinned card (503 if
 unavailable) → request size (413, PROTO-005) → a2a-sdk dispatcher.
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import math
 import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from typing import Any
+from typing import Any, cast
 
 import anyio
 from a2a.server.context import ServerCallContext
@@ -40,7 +42,9 @@ from a2agw.dataplane.handler import (
     STATE_AGENT,
     STATE_BINDING,
     STATE_CHAIN,
+    STATE_HELD,
     STATE_OUTBOUND,
+    STATE_PERMISSIONS,
     STATE_PRINCIPAL,
     STATE_REQUEST_ID,
 )
@@ -48,7 +52,9 @@ from a2agw.identity.on_behalf_of import IdentityError, UserIdentity
 from a2agw.identity.principal import Principal
 from a2agw.identity.tokens import AuthError, EntraTokenVerifier
 from a2agw.policy.pdp import AccessPolicy, Action, Decision, policy_input, registry_data
-from a2agw.registry.manifests import Registry
+from a2agw.registry.manifests import AgentManifest, CallerManifest, Registry
+from a2agw.taskgrants import service as taskgrants
+from a2agw.taskgrants.service import GrantError, Held, TaskGrants
 
 log = logging.getLogger(__name__)
 
@@ -56,6 +62,9 @@ log = logging.getLogger(__name__)
 _STRIPPED_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
 
 SUSPENDED = "a2agw.suspended"
+GRANTS_ROLE = "A2a.Grants"
+"""App role of the MCP gateway: it may ask whether a tool call is covered (ADR 0016)."""
+MAX_CONTROL_BYTES = 64 * 1024
 
 Endpoint = Callable[[Request], Awaitable[Response]]
 
@@ -85,6 +94,8 @@ class GatewayContextBuilder(ServerCallContextBuilder):
                 STATE_BINDING: request.state.binding,
                 STATE_CHAIN: chain,
                 STATE_OUTBOUND: outbound,
+                STATE_HELD: getattr(request.state, "held", None),
+                STATE_PERMISSIONS: getattr(request.state, "permissions", None),
             }
         )
 
@@ -160,6 +171,7 @@ class Gateway:
     admission: AdmissionStore
     limits: TrafficLimits
     user_identity: UserIdentity
+    task_grants: TaskGrants
     max_request_bytes: int = 1024 * 1024
     max_delegation_depth: int = 4
     _policy_loaded: bool = False
@@ -233,6 +245,9 @@ class Gateway:
         if isinstance(principal, Response):
             return principal
         alias = request.path_params["alias"]
+        held = await self._held(request, principal, alias, request_id)
+        if isinstance(held, Response):
+            return held
         decision = await self._decide(principal, action, alias, request_id)
         if not decision.allow:
             self.audit(
@@ -248,8 +263,15 @@ class Gateway:
             if decision.unavailable:  # fail closed, but say it is the gateway (AUZ-003)
                 return JSONResponse({"error": "policy_unavailable"}, status_code=503)
             return _not_found()
+        off_path = self._check_path(principal, held, alias, action)
+        if off_path is not None:
+            return self._grant_denied(off_path, principal, request_id, alias, held)
+        manifest = self.catalog.registry.agents.get(alias)
+        if held is not None and manifest is not None and not manifest.requires_grant:
+            held = None  # an ordinary single-hop call; the grant plays no part in it
+        request.state.held = held
         if action == "agent.call":
-            chain = self._chain(request, principal, alias, request_id)
+            chain = self._chain(request, principal, alias, request_id, held)
             if isinstance(chain, Response):
                 return chain
             request.state.chain = chain
@@ -267,22 +289,237 @@ class Gateway:
             return JSONResponse({"error": "agent_unavailable"}, status_code=503)
         return principal, agent
 
+    # ---- task grants (ADR 0016) ----------------------------------------------------------
+
+    def _caller(self, principal: Principal) -> CallerManifest | None:
+        return self.catalog.registry.callers.get(principal.caller) if principal.caller else None
+
+    def _continues_task(self, principal: Principal) -> bool:
+        """An agent calling on for its user: nothing it does is outside a task."""
+        caller = self._caller(principal)
+        return caller is not None and caller.delegated_agent
+
+    async def _held(
+        self, request: Request, principal: Principal, alias: str | None, request_id: str
+    ) -> Held | Response | None:
+        """The grant the caller sent, checked. An agent that calls on for its user must have one,
+        before anything is looked up for it; for others it is optional here."""
+        values = request.headers.getlist(taskgrants.HEADER)
+        if not values and not self._continues_task(principal):
+            return None
+        try:
+            if len(values) > 1:
+                raise GrantError("grant_invalid", reason="repeated")
+            asked = request.headers.get(taskgrants.PERMISSIONS_HEADER)
+            request.state.permissions = None if asked is None else frozenset(asked.split())
+            return await self.task_grants.present(principal, values[0] if values else None)
+        except GrantError as e:
+            return self._grant_denied(e, principal, request_id, alias)
+
+    def _check_path(
+        self, principal: Principal, held: Held | None, alias: str, action: Action
+    ) -> GrantError | None:
+        """After the policy: is ``alias`` on a path of this task?"""
+        manifest = self.catalog.registry.agents.get(alias)
+        if manifest is None:
+            return GrantError("path_not_allowed", 404)
+        if not manifest.requires_grant and not self._continues_task(principal):
+            return None
+        if self._reachable(principal, held, manifest):
+            if held is None and action == "agent.call":
+                return GrantError("grant_required")
+            return None
+        return GrantError("path_not_allowed", 404)
+
+    def _reachable(self, principal: Principal, held: Held | None, manifest: AgentManifest) -> bool:
+        if not manifest.requires_grant:
+            return not self._continues_task(principal)
+        if held is not None:
+            return bool(self.task_grants.reach(held, principal, manifest.alias))
+        return bool(self.task_grants.startable(principal, manifest.alias))
+
+    def _grant_denied(
+        self,
+        error: GrantError,
+        principal: Principal,
+        request_id: str,
+        alias: str | None = None,
+        held: Held | None = None,
+        event: str = "grant.denied",
+    ) -> Response:
+        audit = AuditEvent(
+            event=event,
+            decision="error" if error.status == 503 else "deny",
+            reason=error.code,
+            policy_id="a2agw.task_grant",
+            alias=alias,
+            request_id=request_id,
+            detail={k: v for k, v in error.detail.items() if k != "candidates"} or None,
+        ).with_principal(principal)
+        if held is not None:
+            view = held.audit()
+            audit.root_id, audit.grant, audit.task = held.root_id, view["grant"], view["task"]
+            audit.policy_version, audit.resource = view["policy_version"], view["resource"]
+        self.audit(audit)
+        if error.status == 404:
+            return _not_found()
+        # What the caller can act on; the finer reason of a refusal stays in the audit.
+        shown = error.detail if error.status in (400, 409, 429) else {}
+        return JSONResponse({"error": error.code, **shown}, status_code=error.status)
+
+    async def _control(
+        self, request: Request, event: str
+    ) -> tuple[Principal, str, dict[str, Any]] | Response:
+        """Authenticate and read a small JSON object."""
+        request_id = uuid.uuid4().hex
+        request.state.request_id = request_id
+        principal = await self.authenticate(request, request_id)
+        if isinstance(principal, Response):
+            return principal
+        try:
+            await _read_body(request, MAX_CONTROL_BYTES)
+            body: Any = json.loads(await request.body() or b"{}")
+            if not isinstance(body, dict):
+                raise ValueError
+        except _TooLarge:
+            return JSONResponse({"error": "request_too_large"}, status_code=413)
+        except ValueError:
+            return self._grant_denied(
+                GrantError("invalid_request", 400), principal, request_id, event=event
+            )
+        return principal, request_id, cast(dict[str, Any], body)
+
+    async def start_task(self, request: Request) -> Response:
+        """``POST /v1/task-requests``: a user's authenticated request becomes a root grant."""
+        read = await self._control(request, "task.denied")
+        if isinstance(read, Response):
+            return read
+        principal, request_id, body = read
+        limited = await self._limit(request, principal, "v1/task-requests")
+        if isinstance(limited, Response):
+            return limited
+        try:
+            started = await self.task_grants.start(principal, body)
+        except GrantError as e:
+            return self._grant_denied(e, principal, request_id, event="task.denied")
+        finally:
+            if limited is not None:
+                with anyio.CancelScope(shield=True):
+                    try:
+                        await self.admission.release(limited)
+                    except AdmissionUnavailable:
+                        log.warning("could not release an admission lease")
+        resource = started["resource"]
+        self.audit(
+            AuditEvent(
+                event="task.authorized",
+                decision="allow",
+                policy_id="a2agw.task_policy",
+                request_id=request_id,
+                root_id=started["root_id"],
+                grant=started["grant_id"],
+                task=started["task"],
+                policy_version=started["policy_version"],
+                resource=f"{resource['type']}/{resource['id']}",
+                detail={"permissions": started["permissions"]},
+            ).with_principal(principal)
+        )
+        return JSONResponse(started, status_code=201, headers={"Cache-Control": "no-store"})
+
+    async def end_task(self, request: Request) -> Response:
+        """``DELETE /v1/task-requests/{id}``: the user ends their own task, all branches."""
+        request_id = uuid.uuid4().hex
+        principal = await self.authenticate(request, request_id)
+        if isinstance(principal, Response):
+            return principal
+        root_id = request.path_params["id"]
+        try:
+            if principal.kind != "agent_for_user" or self._continues_task(principal):
+                raise GrantError("not_found", 404)
+            ended = await self.task_grants.revoke(
+                root_id, actor=principal.key, reason="ended by the user", owner=principal
+            )
+        except GrantError as e:
+            return self._grant_denied(e, principal, request_id, event="grant.revoke")
+        self.audit(
+            AuditEvent(
+                event="grant.revoke",
+                decision="allow",
+                request_id=request_id,
+                root_id=root_id,
+                detail={"ended": len(ended)},
+            ).with_principal(principal)
+        )
+        return JSONResponse({"ended": len(ended)})
+
+    async def authorize_tool(self, request: Request) -> Response:
+        """``POST /v1/grants/authorize``: the MCP gateway asks before every tool call. Only it may
+        ask, as itself. The answer is about this moment and must not be cached."""
+        read = await self._control(request, "grant.tool")
+        if isinstance(read, Response):
+            return read
+        principal, request_id, body = read
+        try:
+            if (
+                principal.kind != "agent"
+                or principal.caller is None
+                or principal.caller in self.catalog.registry.suspended.callers
+                or GRANTS_ROLE not in principal.roles
+            ):
+                raise GrantError("forbidden", reason="role")
+            view = await self.task_grants.tool_call(body)
+        except GrantError as e:
+            return self._grant_denied(e, principal, request_id, event="grant.tool")
+        event = AuditEvent(
+            event="grant.tool",
+            decision="allow",
+            policy_id="a2agw.task_grant",
+            request_id=request_id,
+            root_id=view["root_id"],
+            depth=view["depth"],
+            task=view["task"],
+            policy_version=view["policy_version"],
+            resource=view["resource"],
+            grant=view["grant"],
+            holder=view["holder"],
+            tool=body.get("tool"),
+        ).with_principal(principal)
+        event.user_id, event.tenant_id = view["user_id"], view["tenant_id"]
+        self.audit(event)
+        return JSONResponse(
+            {k: view[k] for k in ("root_id", "grant", "task", "policy_version", "resource")},
+            headers={"Cache-Control": "no-store"},
+        )
+
     def _chain(
-        self, request: Request, principal: Principal, alias: str, request_id: str
+        self,
+        request: Request,
+        principal: Principal,
+        alias: str,
+        request_id: str,
+        held: Held | None = None,
     ) -> Chain | Response:
         """Delegation chain for a call to ``alias`` (DLG-001), checked after the policy so
         that unknown agents still look the same as forbidden ones."""
         caller_agent: str | None = None
-        if principal.kind == "agent" and principal.caller is not None:
+        if principal.kind != "user" and principal.caller is not None:
             manifest = self.catalog.registry.callers.get(principal.caller)
             caller_agent = manifest.agent if manifest is not None else None
+        value = request.headers.get(delegation.HEADER)
         result = delegation.extend(
             self.signer,
-            request.headers.get(delegation.HEADER),
+            value,
             caller_agent=caller_agent,
             target=alias,
             max_depth=self.max_delegation_depth,
+            # The chain of a task has the task's root and never outlives its grant.
+            start=Chain(held.root_id, (), held.expires_at) if held is not None else None,
         )
+        if held is not None and isinstance(result, Chain):
+            if held.path and value is None:
+                result = Rejection("invalid_delegation_chain", "missing", 400)
+            elif (result.root, result.path) != (held.root_id, (*held.path, alias)):
+                result = Rejection("invalid_delegation_chain", "grant_mismatch", 400)
         if isinstance(result, Rejection):
             self.audit(
                 AuditEvent(
@@ -470,6 +707,9 @@ class Gateway:
         principal = await self.authenticate(request, request_id)
         if isinstance(principal, Response):
             return principal
+        held = await self._held(request, principal, None, request_id)
+        if isinstance(held, Response):
+            return held
         registry = self.catalog.registry  # one snapshot, also if it is replaced meanwhile
         items: list[dict[str, Any]] = []
         for alias, manifest in sorted(registry.agents.items()):
@@ -478,8 +718,24 @@ class Gateway:
                 continue
             if not (await self._decide(principal, "agent.discover", alias, request_id)).allow:
                 continue
+            if not self._reachable(principal, held, manifest):
+                continue
+            tasks = (
+                [
+                    {
+                        "task": p.task,
+                        "description": p.description,
+                        "resource_type": p.resource_type,
+                    }
+                    for p in self.task_grants.startable(principal, alias)
+                ]
+                if manifest.requires_grant and held is None
+                else []
+            )
             items.append(
                 {
+                    # Agents that work only on an authorized task (ADR 0016).
+                    **({"tasks": tasks} if tasks else {}),
                     "alias": alias,
                     "name": manifest.name,
                     "card_url": self.catalog.gateway_url(alias) + AGENT_CARD_WELL_KNOWN_PATH,
@@ -512,6 +768,9 @@ class Gateway:
         return [
             Route("/healthz", self.healthz, methods=["GET"]),
             Route("/readyz", self.readyz, methods=["GET"]),
+            Route("/v1/task-requests", self.start_task, methods=["POST"]),
+            Route("/v1/task-requests/{id}", self.end_task, methods=["DELETE"]),
+            Route("/v1/grants/authorize", self.authorize_tool, methods=["POST"]),
             Route("/agents", self.list_agents, methods=["GET"]),
             Route("/agents/{alias}" + AGENT_CARD_WELL_KNOWN_PATH, self.card, methods=["GET"]),
             Route("/agents/{alias}", self.rpc, methods=["POST"]),

@@ -31,6 +31,7 @@ from chat_orchestrator.planner import (
     PlannerError,
     Role,
     Said,
+    Start,
 )
 
 log = logging.getLogger("chat_orchestrator")
@@ -57,7 +58,21 @@ FAILURES = {
     "auth_required": "The agent needs a sign-in that this chat does not support.",
     "model_unavailable": "The model that chooses an agent did not answer.",
     "no_valid_choice": "The model did not make a valid choice. Try to rephrase the request.",
+    "approval_required": "This action needs an approval that this chat cannot give.",
+    "task_not_allowed": "You may not start this task here.",
+    "task_ended": "The authorization of this task has ended. Ask again to start a new one.",
+    "grants_unavailable": "The A2A Gateway cannot authorize tasks right now.",
     "internal": "Something went wrong in the chat.",
+}
+
+
+# The gateway found that the user's words do not name one task on one resource (ADR 0016).
+CLARIFY = {
+    "resource_missing": "Which {resource} do you mean? Please write its ID.",
+    "resource_ambiguous": "One {resource} at a time, please. Which one should I start with?",
+    "resource_mismatch": "Which {resource} do you mean? Please write its ID.",
+    "intent_unclear": "I can only do this: {task} It changes nothing. Should I do that? "
+    "Then please write it again with the ID and without the other request.",
 }
 
 
@@ -67,6 +82,8 @@ class Timing:
 
     wait_seconds: float = 210.0
     """For the task after it was sent. Above the payment-hold agent's 150 s (ADR 0007)."""
+    task_wait_seconds: float = 560.0
+    """For an authorized task, which passes several agents; below the life of its grant."""
     poll_first: float = 1.0
     poll_max: float = 5.0
     agent_retry_pause: float = 31.0
@@ -105,6 +122,8 @@ class OpenTask:
     task_id: str
     context_id: str | None
     question: str = ""
+    grant: str | None = field(default=None, repr=False)
+    """The root grant of an authorized task. Stays on the server, with this conversation."""
 
 
 @dataclass(slots=True)
@@ -132,6 +151,8 @@ class Conversation:
     """A sent task whose result has not been read yet (``check``)."""
     contexts: dict[str, str] = field(default_factory=dict[str, str])
     """A2A context per agent, so its tasks in this conversation belong together."""
+    asked_about: list[str] = field(default_factory=list[str])
+    """The user's earlier messages that belong to the request a question was asked about."""
     stage: Stage | None = None
     """Set while a turn runs."""
     agent: dict[str, str] | None = None
@@ -252,8 +273,12 @@ class Orchestrator:
             decision = await self._planner.decide(_history(chat), agents, question)
         match decision:
             case Ask(question=text):
+                chat.asked_about.append(chat.messages[-1].text)
                 self._say(chat, turn, "question", text)
+            case Start():
+                await self._start(chat, agents[decision.alias], decision, turn)
             case NoAgent(message=text):
+                chat.asked_about.clear()
                 self._say(chat, turn, "no_agent", text)
             case Continue():
                 assert waiting is not None
@@ -263,6 +288,30 @@ class Orchestrator:
             case Delegate(alias=alias, task=task):
                 await self._delegate(chat, agents[alias], task, None, turn)
 
+    async def _start(
+        self, chat: Conversation, agent: AgentOption, choice: Start, turn: _Turn
+    ) -> None:
+        """The model proposed a task; the gateway decides, on what the user wrote."""
+        said = "\n".join([*chat.asked_about, chat.messages[-1].text])
+        try:
+            with tracing.step("authorize", alias=agent.alias):
+                grant = await self._gateway.start_task(
+                    choice.task_type, choice.resource_type, choice.resource_id, said
+                )
+        except GatewayError as exc:
+            chat.asked_about.clear()
+            if exc.code != "needs_clarification" or exc.reason not in CLARIFY:
+                raise
+            if exc.reason == "resource_missing":  # the ID alone is the rest of this request
+                chat.asked_about.append(said)
+            kind = next(t for t in agent.tasks if t.task == choice.task_type)
+            question = CLARIFY[exc.reason].format(
+                resource=choice.resource_type, task=kind.description
+            )
+            self._say(chat, turn, "question", question)
+            return
+        await self._delegate(chat, agent, choice.task, None, turn, grant)
+
     async def _delegate(
         self,
         chat: Conversation,
@@ -270,36 +319,47 @@ class Orchestrator:
         text: str,
         waiting: OpenTask | None,
         turn: _Turn,
+        grant: str | None = None,
     ) -> None:
+        chat.asked_about.clear()
+        grant = waiting.grant if waiting else grant
         chat.stage, chat.agent = "sending", {"alias": agent.alias, "name": agent.name}
         turn.alias = agent.alias
         with tracing.step("send", alias=agent.alias):
-            reply = await self._send(agent.alias, text, waiting, chat.contexts.get(agent.alias))
+            # Every authorized task stands alone: no context of an earlier one goes with it.
+            context_id = None if grant else chat.contexts.get(agent.alias)
+            reply = await self._send(agent.alias, text, waiting, context_id, grant)
         turn.sent = True
         chat.waiting_for_user = None
-        if reply.context_id:
+        if reply.context_id and not grant:
             chat.contexts[agent.alias] = reply.context_id
         task = None
         if reply.task_id:
-            task = OpenTask(agent.alias, agent.name, reply.task_id, reply.context_id)
+            task = OpenTask(agent.alias, agent.name, reply.task_id, reply.context_id, grant=grant)
             chat.unfinished = task
         chat.stage = "waiting"
         await self._finish(chat, task, reply, turn)
 
     async def _send(
-        self, alias: str, text: str, waiting: OpenTask | None, context_id: str | None
+        self,
+        alias: str,
+        text: str,
+        waiting: OpenTask | None,
+        context_id: str | None,
+        grant: str | None,
     ) -> Reply:
         """Sends once. The only repeat is after the gateway said it did not pass it on."""
         task_id = waiting.task_id if waiting else None
         if waiting:
             context_id = waiting.context_id
+        ids = {"task_id": task_id, "context_id": context_id, "grant": grant}
         try:
-            return await self._gateway.send(alias, text, task_id=task_id, context_id=context_id)
+            return await self._gateway.send(alias, text, **ids)
         except GatewayError as exc:
             if exc.sent != "no" or exc.code not in ("agent_unavailable", "rate_limited"):
                 raise
             await asyncio.sleep(exc.retry_after or self._timing.agent_retry_pause)
-        return await self._gateway.send(alias, text, task_id=task_id, context_id=context_id)
+        return await self._gateway.send(alias, text, **ids)
 
     async def _finish(
         self, chat: Conversation, task: OpenTask | None, reply: Reply | None, turn: _Turn
@@ -314,7 +374,7 @@ class Orchestrator:
         if reply.state == "INPUT_REQUIRED" and task is not None:
             question = reply.text or "The agent needs more information."
             chat.waiting_for_user = OpenTask(
-                task.alias, task.name, task.task_id, task.context_id, question
+                task.alias, task.name, task.task_id, task.context_id, question, task.grant
             )
             self._say(chat, turn, "question", question, reply, task_id)
         elif reply.state == "COMPLETED":
@@ -333,18 +393,19 @@ class Orchestrator:
     async def _wait(self, chat: Conversation, task: OpenTask) -> Reply:
         """Read the task until it stops. A failed read is tried again until the deadline: reading
         never makes the agent work twice."""
-        deadline = time.monotonic() + self._timing.wait_seconds
+        seconds = self._timing.task_wait_seconds if task.grant else self._timing.wait_seconds
+        deadline = time.monotonic() + seconds
         pause = self._timing.poll_first
         while time.monotonic() + pause < deadline:
             await asyncio.sleep(pause)
             pause = min(self._timing.poll_max, pause * 1.5)
             try:
                 async with asyncio.timeout(max(0.0, deadline - time.monotonic())):
-                    reply = await self._gateway.get_task(task.alias, task.task_id)
+                    reply = await self._gateway.get_task(task.alias, task.task_id, task.grant)
             except TimeoutError:
                 break
             except GatewayError as exc:
-                if exc.code in ("task_not_found", "answer_withheld", "not_available"):
+                if exc.code in ("task_not_found", "answer_withheld", "not_available", "task_ended"):
                     chat.unfinished = None  # reading it again cannot help
                     raise GatewayError(exc.code, "yes") from None
                 pause = max(pause, exc.retry_after or 0.0)

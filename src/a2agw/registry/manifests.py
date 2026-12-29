@@ -18,6 +18,7 @@ import jsonschema
 import yaml
 
 from a2agw.registry.signatures import CardKey, CardKeyError
+from a2agw.taskgrants.policy import TASK_SCHEMA, TaskPolicy, TaskPolicyError, parse_task
 
 AgentState = Literal["pending", "approved", "suspended", "retired"]
 
@@ -46,6 +47,8 @@ AGENT_SCHEMA: dict[str, Any] = {
         "allowed_roles": {"type": "array", "items": {"type": "string", "minLength": 1}},
         # Users an acting caller (on_behalf_of) may call this agent for (ADR 0015).
         "user_roles": {"type": "array", "items": {"type": "string", "minLength": 1}},
+        # Works only on a task grant (ADR 0016): no call and no discovery without one.
+        "requires_grant": {"type": "boolean"},
         # Limits the agent inherits, signed for the MCP gateway it uses (ADR 0015).
         "delegation": {
             "type": "object",
@@ -210,6 +213,8 @@ class AgentManifest:
     protected: Protected | None = None
     user_roles: frozenset[str] = frozenset()
     delegation: DelegationRule | None = None
+    requires_grant: bool = False
+    """Reached only along a path of a task policy, with a grant (ADR 0016)."""
     card_keys: tuple[CardKey, ...] = ()
     """Keys the card must be signed with, one valid signature at least; empty: not checked."""
 
@@ -234,6 +239,12 @@ class CallerManifest:
     on_behalf_of: bool = False
     """The caller acts for signed-in users: only delegated tokens are accepted from it."""
     tools: frozenset[str] | None = None
+
+    @property
+    def delegated_agent(self) -> bool:
+        """An agent that calls on for its user. It only continues a task: every call needs the
+        chain and the grant it was sent, and it can never start one (ADR 0016)."""
+        return self.agent is not None and self.on_behalf_of
 
     def client_id(self) -> str | None:
         return os.environ.get(self.client_id_env) or None
@@ -275,6 +286,8 @@ class Registry:
     cards: Mapping[str, CardEntry] = field(default_factory=dict[str, CardEntry])
     """Runtime state like ``suspended``. An agent without an entry was not checked yet: it is
     not listed, and a call checks its card first as always."""
+    tasks: Mapping[str, TaskPolicy] = field(default_factory=dict[str, TaskPolicy])
+    """Task Authorization Policy by task type (ADR 0016)."""
 
     def with_suspensions(self, suspended: Suspensions) -> Registry:
         """The registry as enforced: a suspended agent is in state ``suspended`` and a
@@ -330,6 +343,8 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
     limits = cast(dict[str, Any] | None, data.get("delegation"))
     if limits is not None and cred["type"] != "obo":
         raise ManifestError(f"{source}: delegation needs credential type obo")
+    if data.get("requires_grant") and limits is None:
+        raise ManifestError(f"{source}: requires_grant needs a delegation block")
     if data.get("protected") and cred["type"] == "obo":
         raise ManifestError(f"{source}: a protected agent cannot use credential type obo yet")
     return AgentManifest(
@@ -353,6 +368,7 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
         )
         if limits is not None
         else None,
+        requires_grant=data.get("requires_grant", False),
         protected=Protected(
             action=rule["action"],
             audience=rule["audience"],
@@ -369,9 +385,6 @@ def parse_agent(source: str, data: dict[str, Any]) -> AgentManifest:
 
 def parse_caller(source: str, data: dict[str, Any]) -> CallerManifest:
     _validate(source, data, CALLER_SCHEMA)
-    if data.get("agent") and data.get("on_behalf_of"):
-        # Its earlier limits would have to be carried over too; not supported yet (ADR 0015).
-        raise ManifestError(f"{source}: a caller that runs an agent cannot act for users")
     return CallerManifest(
         name=data["name"],
         client_id_env=data["client_id_env"],
@@ -387,6 +400,8 @@ class Documents:
 
     agents: dict[str, dict[str, Any]]
     callers: dict[str, dict[str, Any]]
+    tasks: dict[str, dict[str, Any]] = field(default_factory=dict[str, dict[str, Any]])
+    """Task policies, keyed by task type (ADR 0016)."""
 
 
 def read_documents(root: Path) -> Documents:
@@ -405,7 +420,58 @@ def read_documents(root: Path) -> Documents:
         if path.stem != data["alias"]:
             raise ManifestError(f"{path.name}: file name must be <alias>.yaml")
         agents[data["alias"]] = data
-    return Documents(agents=agents, callers=callers)
+    tasks: dict[str, dict[str, Any]] = {}
+    for path in sorted((root / "tasks").glob("*.yaml")):
+        data = _load_yaml(path)
+        _validate(path.name, data, TASK_SCHEMA)
+        if path.stem != data["task"]:
+            raise ManifestError(f"{path.name}: file name must be <task>.yaml")
+        tasks[data["task"]] = data
+    return Documents(agents=agents, callers=callers, tasks=tasks)
+
+
+def _build_task(
+    name: str,
+    data: dict[str, Any],
+    agents: Mapping[str, AgentManifest],
+    callers: Mapping[str, CallerManifest],
+) -> TaskPolicy:
+    """Checks a task policy against the manifests it refers to: a path or tool the manifests do
+    not allow is an error in review, not a surprise at run time."""
+    source = f"tasks/{name}"
+    _validate(source, data, TASK_SCHEMA)
+    try:
+        policy = parse_task(source, data, json.dumps(data, sort_keys=True, separators=(",", ":")))
+    except TaskPolicyError as e:
+        raise ManifestError(str(e)) from None
+    for caller in sorted(policy.initiators):
+        manifest = callers.get(caller)
+        if manifest is None:
+            raise ManifestError(f"{source}: unknown initiator '{caller}'")
+        if not manifest.on_behalf_of or manifest.agent is not None:
+            raise ManifestError(
+                f"{source}: initiator '{caller}' must act for users, not be an agent"
+            )
+        if caller in agents:
+            raise ManifestError(f"{source}: '{caller}' names both a caller and an agent")
+    runs = {c.agent: c.name for c in callers.values() if c.delegated_agent}
+    for edge in policy.edges:
+        target = agents.get(edge.target)
+        if target is None or not target.requires_grant:
+            raise ManifestError(f"{source}: '{edge.target}' is not an agent with requires_grant")
+        if edge.source in policy.initiators:
+            caller = edge.source
+        elif edge.source in runs:
+            caller = runs[edge.source]
+        else:
+            raise ManifestError(f"{source}: '{edge.source}' can neither start nor pass on a task")
+        if target.state != "retired" and caller not in target.allowed_callers:
+            raise ManifestError(f"{source}: agent '{edge.target}' does not allow '{caller}'")
+    for tool in policy.tools:
+        agent = agents.get(tool.agent)
+        if agent is None or agent.delegation is None or tool.tool not in agent.delegation.tools:
+            raise ManifestError(f"{source}: agent '{tool.agent}' has no tool '{tool.tool}'")
+    return policy
 
 
 def build_registry(docs: Documents) -> Registry:
@@ -421,9 +487,14 @@ def build_registry(docs: Documents) -> Registry:
     for name, caller in callers.items():
         if caller.agent is not None and caller.agent not in agents:
             raise ManifestError(f"callers/{name}: unknown agent '{caller.agent}'")
-    return Registry(agents=agents, callers=callers)
+    ran = [c.agent for c in callers.values() if c.delegated_agent]
+    if len(set(ran)) != len(ran):
+        raise ManifestError("callers: two callers act for users as the same agent")
+    tasks = {name: _build_task(name, d, agents, callers) for name, d in docs.tasks.items()}
+    return Registry(agents=agents, callers=callers, tasks=tasks)
 
 
 def load_registry(root: Path) -> Registry:
-    """Load and cross-check every manifest under ``root`` (``agents/``, ``callers/``)."""
+    """Load and cross-check every manifest under ``root`` (``agents/``, ``callers/``,
+    ``tasks/``)."""
     return build_registry(read_documents(root))

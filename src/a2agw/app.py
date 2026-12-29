@@ -54,6 +54,7 @@ from a2agw.store.cards import Schedule
 from a2agw.store.db import make_engine, sessionmaker, transaction, upgrade
 from a2agw.store.registry import Snapshot, apply_all
 from a2agw.store.sync import RegistrySync
+from a2agw.taskgrants.service import TaskGrants
 from a2agw.tasks.ownership import InMemoryOwnershipStore, OwnershipStore
 from a2agw.tasks.sql import SqlOwnershipStore
 
@@ -176,6 +177,12 @@ def create_app(
     )
     if ownership is None:
         ownership = SqlOwnershipStore(engine) if engine is not None else InMemoryOwnershipStore()
+    user_identity = build_user_identity(settings, lambda: catalog.registry, token_exchanger)
+    task_grants = TaskGrants(  # ADR 0016; without a database every task is refused
+        sessionmaker(engine) if engine is not None else None,
+        user_identity.signer,
+        lambda: catalog.registry,
+    )
     handler = RoutingRequestHandler(
         ownership=ownership,
         audit=audit,
@@ -183,6 +190,7 @@ def create_app(
         stream_idle_timeout=settings.stream_idle_seconds,
         enforcer=build_enforcer(settings),
         dlp_actions=DlpActions(settings.dlp_request_action, settings.dlp_response_action),
+        task_grants=task_grants,
     )
     admission: AdmissionStore = (
         SqlAdmissionStore(sessionmaker(engine)) if engine is not None else MemoryAdmissionStore()
@@ -213,7 +221,8 @@ def create_app(
         rest=RestDispatcher(handler, context_builder),  # PROTO-006
         audit=audit,
         signer=signer,
-        user_identity=build_user_identity(settings, lambda: catalog.registry, token_exchanger),
+        user_identity=user_identity,
+        task_grants=task_grants,
         admission=admission,
         limits=limits,
         max_request_bytes=settings.max_request_bytes,

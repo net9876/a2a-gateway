@@ -1,0 +1,20 @@
+# Specialist of the multi-hop payment review (ADR 0016), agents/payment_hold/specialist.py.
+# Works only for a signed-in user and only on an authorized task (registry tasks/).
+alias: fraud-check
+name: Fraud check
+owner: platform
+state: approved
+endpoint: http://a2agw-fraud-check/
+card_url: http://a2agw-fraud-check/.well-known/agent-card.json
+card_sha256: 6ee6b2850abb02b99282bf40cd98701b48fdcb4f609b0a60af52c56477c27d58
+allowed_callers: [lab-payment-lead]
+user_roles: [A2a.Payments]
+requires_grant: true
+credential:
+  type: obo
+  scope: api://a2agw-fraud-check/Agent.Access
+delegation:
+  audience: api://mcpgw-lab
+  actor_env: A2AGW_FRAUD_CHECK_CLIENT_ID
+  tools:
+    - minibank-payments.get_risk_signals
