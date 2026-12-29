@@ -57,5 +57,5 @@ This adds one signed header and one exchanged token to what the gateway sends do
 - **Not proven in Entra yet.** All checks so far ran locally with a stand-in for Entra. Managed identity as the federated credential of an on-behalf-of client follows Microsoft's documentation and must be confirmed in the lab.
 - **A role that is removed keeps working until the tokens expire**, about an hour. The kill switch works at once.
 - **The machine-only server still holds the same synthetic payments**, without a user check, inside the private environment. Real data must not be served on both paths.
-- **No agent-to-agent hop on behalf of a user yet.** A caller that is itself an agent cannot have `on_behalf_of`, and a `protected` agent cannot use `obo`. Both are refused when the manifest is loaded.
+- **No agent-to-agent hop on behalf of a user yet** (added by ADR 0016, under a task grant). A caller that is itself an agent cannot have `on_behalf_of`, and a `protected` agent cannot use `obo`. Both are refused when the manifest is loaded.
 - A chat session ends with the user's token (about an hour), and the user signs in again. No refresh token is kept.
