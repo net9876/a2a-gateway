@@ -177,7 +177,7 @@ Design: ADR 0017, `docs/context.md`. For agents in this repository that call a m
 | --- | --- | --- |
 | CTX-001 | Every model request is assembled by the Context Builder under a versioned policy file. The same input gives the same request. Without a valid policy there is no model call. | S |
 | CTX-002 | Only evidence and tool result fields named in the policy reach a model. Others are left out and counted, never logged. | S |
-| CTX-003 | Mandatory items (rules, current request, open question, tool results of the running task) go in whole or the call fails with `context_overflow`. Nothing is cut inside an item; a tool call and its result stay together. | S |
+| CTX-003 | Mandatory items (rules, current request, open question, tool results of the running task) go in whole or the call fails with `context_overflow`; only the agent list and an open question have a short form. Nothing is cut inside an item; a tool call and its result stay together. | S |
 | CTX-004 | The result of a task under a grant never enters a later model request or another agent's task. Only the task type and the resource the user named do. | S |
 | CTX-005 | State that survives a restart is scoped to tenant and user, expires, and holds no agent answers, tool results or tokens. Proposed, see ADR 0017. | C |
 | CTX-006 | Every model call passes one adapter that can reserve and settle a shared budget (BUD-001 counts calls, not tokens). Proposed, see ADR 0017. | C |

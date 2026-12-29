@@ -2,6 +2,24 @@
 
 What a model gets to see, who decides it, and what is kept. Decision: [ADR 0017](adr/0017-context-for-agents.md) (proposed). This page marks what is only designed.
 
+Built: the library `agents/agent_context`, its use in the chat and the payment-hold agent, and the policy files in `agents/agent_context/policies/`. Designed only: everything marked so below, the measurements and the budget adapter.
+
+## A policy file
+
+```json
+{
+  "schema": "context-policy/1",
+  "name": "payment-hold",
+  "version": 1,
+  "window_tokens": 16000,
+  "output_tokens": 600,
+  "sections": {"rules": 1000, "tools": 1000, "request": 6500, "tool_results": 8000},
+  "fields": {"get_payment": ["payment_id", "status", "reason"]}
+}
+```
+
+A change needs a new `version` and a review. A new field of a tool stays invisible to the model until it is listed. Nested values never pass. Sizes are estimates, at two bytes per token.
+
 ## Boundaries
 
 ```mermaid

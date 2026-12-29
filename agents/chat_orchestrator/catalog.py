@@ -44,7 +44,7 @@ class AgentOption:
     tasks: tuple[TaskType, ...] = ()
     """Not empty: the agent works only on one of these tasks, never on a plain message."""
 
-    def for_model(self) -> dict[str, Any]:
+    def for_model(self, skills: bool = True) -> dict[str, Any]:
         tasks = [
             {"task_type": t.task, "description": t.description, "resource": t.resource_type}
             for t in self.tasks
@@ -54,11 +54,16 @@ class AgentOption:
             "alias": self.alias,
             "name": self.name,
             "description": self.description,
-            "skills": [
-                {"name": s.name or s.id, "description": s.description, "tags": list(s.tags)}
-                for s in self.skills
-            ],
-        }
+        } | (
+            {
+                "skills": [
+                    {"name": s.name or s.id, "description": s.description, "tags": list(s.tags)}
+                    for s in self.skills
+                ]
+            }
+            if skills
+            else {}
+        )
 
 
 class CatalogError(ValueError):
