@@ -64,7 +64,14 @@ With A (PAY-1042 is shared with them) and B (it is not), both payment users:
 4. The audit of both gateways has one `root_id` for A's task: three `a2a.call` events here with three agents, three tool calls there, one user, no token and no payment content.
 5. `a2agw grants show <root_id>` shows seven grants and `agent_calls: 3, tool_calls: 3`. `a2agw grants revoke <root_id> --reason test` ends it.
 
-**Azure result: not run yet.** Local results are not proof that this tenant accepts the chain of exchanges.
+**Azure result, 2026-12-29 (points 1 to 4 passed).** The tenant accepts the chain of exchanges.
+
+- A: `payment-lead`, `fraud-check` and `compliance-check` each called once, at depth 1, 2 and 3, under one `root_id`. Three tool calls (`get_payment`, `get_risk_signals`, `get_hold_policy`), each confirmed by this gateway. About three minutes from the start of the task to the last hop, most of it cold starts.
+- B: `get_payment` was refused by the payment server. No other agent was called.
+- "Release PAY-1042": `clarification_required`, no agent called.
+- The logs of the lab apps have no token, risk signal or text of the question.
+
+**Checked locally only:** revoked, expired and swapped grants, wrong audience, replaced resources, cycles, and budget races. Point 5 was not run in Azure.
 
 ## Operations
 
