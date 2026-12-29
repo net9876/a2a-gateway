@@ -15,7 +15,10 @@ locals {
     A2AGW_DATABASE_URL              = "postgresql+asyncpg://${azurerm_user_assigned_identity.gateway.name}@${data.azurerm_postgresql_flexible_server.shared.fqdn}:5432/${azurerm_postgresql_flexible_server_database.a2agw.name}"
     A2AGW_DATABASE_ENTRA_AUTH       = "true"
     A2AGW_DATABASE_MIGRATE_ON_START = "true"
-    A2AGW_AZURE_CLIENT_ID           = azurerm_user_assigned_identity.gateway.client_id
+    # An agent that scaled to zero needs up to a minute to answer. With the default of 30 s every
+    # check of a sleeping agent times out, and its card is never verified.
+    A2AGW_CARD_CHECK_TIMEOUT_SECONDS = "120"
+    A2AGW_AZURE_CLIENT_ID            = azurerm_user_assigned_identity.gateway.client_id
     # The payment-hold agent, MCP Gateway and its tool servers may all start from zero (ADR 0007).
     # With this gateway's own start (about 50 s) it stays below the ingress limit of 240 s.
     A2AGW_REQUEST_TIMEOUT_SECONDS = "180"
