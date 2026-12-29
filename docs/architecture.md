@@ -71,6 +71,7 @@ The dispatcher returns the result in the inbound version's wire shape; the clien
 - **D14. The registry keeps verified cards and checks them in the background** (ADR 0014). `GET /agents` answers from them without calling an agent. A changed card blocks the agent on every replica; an unreachable agent is only retried. Calls still verify the card themselves.
 - **D15. A user's identity travels as exchanged tokens plus signed limits** (ADR 0015). Each hop gets a token of its own audience; the service that holds the record decides on the user. No fallback to app-only. Operations: `docs/user-identity.md`.
 - **D16. A task across agents runs under a grant tree in the database** (ADR 0016). A reviewed policy says who may start it and what each agent on the path may do. Every hop gets less than the one before; the signed tokens only point into the tree. MCP Gateway asks before each tool call, so revocation and the budget hold in both. Operations: `docs/multi-hop.md`.
+- **D17. Agents build their own context** (ADR 0017, proposed). A library with a policy file per use selects what a model sees; results of authorized tasks are not reused. The gateway neither builds nor reads prompts. See `docs/context.md`.
 
 ## 5. Deployment (M4, ADR 0006)
 
