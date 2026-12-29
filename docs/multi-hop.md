@@ -61,7 +61,7 @@ With A (PAY-1042 is shared with them) and B (it is not), both payment users:
 1. A asks "Have fraud and compliance review the hold on PAY-1042." The answer has the hold reason, the risk signals and the policy.
 2. B asks the same: no record could be read. The audit shows no call to `fraud-check`.
 3. A asks "Release PAY-1042." The chat asks back and no agent is called.
-4. The audit of both gateways has one `root_id` for A's task: three `a2a.call` events here with three agents, three tool calls there, one user, no token and no payment content.
+4. The audit here has one `root_id` for A's task: three `a2a.call` events with three agents. MCP Gateway's audit has three tool calls whose grants are the `mcp_grant` of those events. One user, no token and no payment content.
 5. `a2agw grants show <root_id>` shows seven grants and `agent_calls: 3, tool_calls: 3`. `a2agw grants revoke <root_id> --reason test` ends it.
 
 **Azure result, 2026-12-29 (points 1 to 4 passed).** The tenant accepts the chain of exchanges.
