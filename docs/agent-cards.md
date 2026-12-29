@@ -54,7 +54,7 @@ An agent that does not answer keeps its status. `last_error` says why (`timeout`
 
 **How fresh.** While a replica runs, a changed card is found within the interval plus the poll time. The other replicas follow at their next registry refresh (`A2AGW_REGISTRY_REFRESH_SECONDS`). A gateway that scales to zero checks nothing while it is down and catches up when it starts.
 
-**Cost.** Each check wakes an agent that scales to zero. Checks do not keep the gateway itself awake. For checks at fixed times without traffic, keep one replica running or run `a2agw cards check --all` on a schedule.
+**Cost.** Each check wakes an agent that scales to zero. Its cold start must fit into `A2AGW_CARD_CHECK_TIMEOUT_SECONDS` (30 by default, 120 in the lab); otherwise a new agent is never verified, because it is asleep again at the next try. Checks do not keep the gateway itself awake. For checks at fixed times without traffic, keep one replica running or run `a2agw cards check --all` on a schedule.
 
 ## Commands
 
