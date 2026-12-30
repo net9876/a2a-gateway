@@ -29,6 +29,7 @@ dependencies = [
 
 [project.scripts]
 a2agw = "a2agw.cli:main"
+modelgw = "modelgw.cli:main"
 
 [dependency-groups]
 dev = [
@@ -58,7 +59,7 @@ requires = ["hatchling>=1.27"]
 build-backend = "hatchling.build"
 
 [tool.hatch.build.targets.wheel]
-packages = ["src/a2agw"]
+packages = ["src/a2agw", "src/modelgw"]
 
 [tool.ruff]
 line-length = 100
@@ -78,7 +79,7 @@ ignore = ["S101", "E501"]
 include = ["src", "tests", "examples", "scripts", "agents"]
 pythonVersion = "3.12"
 typeCheckingMode = "standard"
-strict = ["src/a2agw/identity", "src/a2agw/policy", "src/a2agw/audit"]
+strict = ["src/a2agw/identity", "src/a2agw/policy", "src/a2agw/audit", "src/modelgw"]
 extraPaths = ["examples", "agents"]
 venvPath = "."
 venv = ".venv"

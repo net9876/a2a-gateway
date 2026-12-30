@@ -1,0 +1,11 @@
+id: standard
+version: 1
+owner: demo
+description: One model.
+kind: generation
+mode: static
+candidates: [fixture-small]
+callers: [demo-agent]
+budget: measure
+limits: {max_attempts: 1, deadline_seconds: 30, max_cost_micro_usd: 100000, max_output_tokens: 1000}
+requires: [tools]

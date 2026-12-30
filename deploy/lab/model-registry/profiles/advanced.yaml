@@ -1,0 +1,15 @@
+id: advanced
+version: 1
+owner: platform
+description: Difficult requests on public data.
+kind: generation
+mode: static
+candidates: [lab-gpt-5-mini]
+callers: [lab-chat-user, lab-payment-hold, lab-payment-hold-user]
+budget: measure      # required, once the shared ledger exists (ADR 0020)
+limits:
+  max_attempts: 1
+  deadline_seconds: 60
+  max_cost_micro_usd: 100000
+  max_output_tokens: 8000
+requires: [tools, structured_output]

@@ -1,0 +1,14 @@
+id: embedding
+version: 1
+owner: platform
+description: Vectors for search.
+kind: embedding
+mode: static
+candidates: [lab-text-embedding-3-small]
+callers: [lab-chat-user]
+budget: measure      # required, once the shared ledger exists (ADR 0020)
+limits:
+  max_attempts: 1
+  deadline_seconds: 30
+  max_cost_micro_usd: 10000
+vector_space: text-embedding-3-small-1-1536

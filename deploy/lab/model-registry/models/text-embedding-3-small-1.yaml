@@ -1,0 +1,15 @@
+id: text-embedding-3-small-1
+family: text-embedding-3-small
+version: "1"
+provider: azure-openai
+kind: embedding
+tier: 1
+capabilities: []
+tokenizer: cl100k_base
+max_input_tokens: 8192
+dimensions: 1536
+retires_on: 2028-02-09
+sources:
+  - https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure
+  - https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule
+checked_on: 2026-12-30

@@ -1,0 +1,12 @@
+# FIXTURE: a made-up model for tests and local runs. Its limits and prices are not a provider's.
+id: fixture-small
+version: 1
+model: fixture-small
+processing: region
+unit: micro-usd-per-million-tokens
+tiers:
+  - {above_input_tokens: 0, input: 100000, cached_input: 10000, output: 400000}
+  - {above_input_tokens: 16000, input: 200000, cached_input: 20000, output: 600000}
+sources: [https://example.com/fixture]
+checked_on: 2026-12-30
+valid_until: 2099-12-31

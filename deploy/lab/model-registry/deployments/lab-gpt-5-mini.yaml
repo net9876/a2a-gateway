@@ -1,0 +1,14 @@
+# Pending: not evaluated. A global deployment may process data in any region: public data only.
+id: lab-gpt-5-mini
+owner: platform
+state: pending
+model: gpt-5-mini-2025-08-07
+price: azure-gpt-5-mini-global
+endpoint: lab-foundry
+provider_deployment: gpt-5-mini
+region: eastus
+processing: global
+max_data_class: public
+purposes: [agent-selection, chat-summary, payment-analysis]
+quota:
+  tokens_per_minute: 150000

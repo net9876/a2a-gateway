@@ -1,0 +1,16 @@
+id: gpt-5-nano-2025-08-07
+family: gpt-5-nano
+version: "2025-08-07"
+provider: azure-openai
+kind: generation
+tier: 1
+capabilities: [tools, parallel_tools, structured_output, streaming, image_input, reasoning]
+tokenizer: o200k_base
+context_tokens: 400000
+max_input_tokens: 272000
+max_output_tokens: 128000
+retires_on: 2027-02-09
+sources:
+  - https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure
+  - https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule
+checked_on: 2026-12-30

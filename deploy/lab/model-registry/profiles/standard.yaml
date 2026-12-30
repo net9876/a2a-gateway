@@ -1,0 +1,15 @@
+id: standard
+version: 1
+owner: platform
+description: The model for agents by default.
+kind: generation
+mode: static
+candidates: [lab-gpt-4.1-mini]
+callers: [lab-chat-user, lab-payment-hold, lab-payment-hold-user]
+budget: measure      # required, once the shared ledger exists (ADR 0020)
+limits:
+  max_attempts: 1
+  deadline_seconds: 30
+  max_cost_micro_usd: 50000
+  max_output_tokens: 2000
+requires: [tools, structured_output]

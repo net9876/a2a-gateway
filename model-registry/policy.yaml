@@ -1,0 +1,8 @@
+# Where data of each class may be processed (ADR 0019). A deployment that processes elsewhere does
+# not exist for such a request. "region": only in the deployment's own region. "global": anywhere.
+version: 1
+residency:
+  public: [region, us, eu, global]
+  internal: [region, us]
+  confidential: [region]
+  restricted: []      # no model, until somebody decides otherwise

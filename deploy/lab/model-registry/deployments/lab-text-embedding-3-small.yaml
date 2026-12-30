@@ -1,0 +1,14 @@
+# Pending: nothing uses embeddings yet.
+id: lab-text-embedding-3-small
+owner: platform
+state: pending
+model: text-embedding-3-small-1
+price: azure-text-embedding-3-small-regional
+endpoint: lab-foundry
+provider_deployment: text-embedding-3-small
+region: eastus
+processing: region
+max_data_class: confidential
+purposes: [retrieval]
+quota:
+  tokens_per_minute: 120000
