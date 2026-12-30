@@ -1,6 +1,6 @@
 # Model Gateway
 
-Status, 2026-12-30: the registry and the service are written, and both agents can use it (steps G2 to G8 of the plan). **Nothing is deployed, and it is switched off in the agents.** Decisions: ADR [0018](adr/0018-model-gateway-service.md) (service), [0019](adr/0019-model-registry.md) (registry), [0020](adr/0020-model-routing-and-budget.md) (routing and budget). Collab task `01MB2D9YF4YQKRGSGMY9395QJB`.
+Status, 2026-12-30: the registry and the service are written, and both agents can use it (steps G2 to G9 of the plan). **Nothing is deployed, and it is switched off in the agents.** Decisions: ADR [0018](adr/0018-model-gateway-service.md) (service), [0019](adr/0019-model-registry.md) (registry), [0020](adr/0020-model-routing-and-budget.md) (routing and budget). Collab task `01MB2D9YF4YQKRGSGMY9395QJB`.
 
 An agent asks for a kind of model. The Model Gateway decides which approved deployment answers, calls it with its own identity, and records what was used. It runs no tools and keeps no content.
 
@@ -118,7 +118,7 @@ One fact the registry must carry: Microsoft documents that the GPT-5.6 models su
 - **Quota and circuit breaker.** A deployment is skipped while its registered quota is used up, after three failures in a row (30 seconds), or as long as the provider asks for in `Retry-After`. If that leaves nobody, the answer is `429` or `502` with `Retry-After`, not `422`.
 - **Limits per caller** (`limits` in its manifest) and all counters are kept per replica. With three replicas a caller can reach its limit three times. They bound a mistake; they are not a budget.
 
-Not there yet: latency as a rule, because nobody has measured it (G9).
+Not there yet: latency as a rule, because nobody has measured it with a real model.
 
 ### Grants, length and money
 
@@ -181,6 +181,14 @@ Every request gives one span `modelgw.request`, in the caller's trace if it sent
 - A call whose cost is unknown is missing from `modelgw.cost` and counted in `modelgw.attempts` with `billed="unknown"`.
 - Nothing is exported without `OTEL_EXPORTER_OTLP_ENDPOINT` (ADR 0005). If measuring fails, the answer and the audit line still go out.
 - Dashboard: [`observability/grafana/model-gateway.json`](../observability/grafana/model-gateway.json). A test compares its names with the metrics. It has not been opened in Grafana yet.
+
+### Evaluation
+
+`uv run python scripts/evaluate_routing.py` runs the code of both agents through the real gateway on 32 labelled MiniBank cases ([`evals/minibank/cases.yaml`](../evals/minibank/cases.yaml)) and compares: one small model, one large model, rules, cascade, and two offline experiments, choosing by meaning and by learning. The result is in [`report-simulated.md`](../evals/minibank/report-simulated.md); CI checks that it can be reproduced.
+
+- **It is simulated.** The models are stand-ins, and what they get wrong is written next to each case. The report compares mechanisms, not models, and approves nothing.
+- The labels hold for any model. A run with real models costs money and needs the owner's approval; only it can give the scores the registry asks for, and latency.
+- The cascade repairs only what the gateway can check: the form of an answer. A well-formed wrong choice gets through, so a cheap model still has to be good enough by itself.
 
 ## Sequences
 
