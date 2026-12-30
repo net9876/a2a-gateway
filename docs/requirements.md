@@ -169,6 +169,21 @@ Design: ADR 0009. GRT-001 and GRT-002 are in the gateway. The others are shown i
 | REV-001 | A valid request with incomplete evidence is held without side effects. A signed-in reviewer other than the approver supplies evidence or rejects; everything is verified again before it runs. A hard denial cannot be reviewed. | S |
 | TRC-001 | A read-only viewer shows one trace to an auditor: who asked, who approved, limits, agents really reached, decisions, and the ledger's answer about the money. Missing evidence is shown as unknown. | S |
 
+### 4.10 Context of the agents (CTX)
+
+Design: ADR 0017, `docs/context.md`. For agents in this repository that call a model, not for the gateway.
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| CTX-001 | Every model request is assembled by the Context Builder under a versioned policy file. The same input gives the same request. Without a valid policy there is no model call. | S |
+| CTX-002 | Only evidence and tool result fields named in the policy reach a model. Others are left out and counted, never logged. | S |
+| CTX-003 | Mandatory items (rules, current request, open question, tool results of the running task) go in whole or the call fails with `context_overflow`. Nothing is cut inside an item; a tool call and its result stay together. | S |
+| CTX-004 | The result of a task under a grant never enters a later model request or another agent's task. Only the task type and the resource the user named do. | S |
+| CTX-005 | State that survives a restart is scoped to tenant and user, versioned, deletable and expires. It holds no tokens, and results of authorized tasks only as references. Long-term memory is separate and holds only what the user asked to keep. | S |
+| CTX-006 | Every model call, summaries included, reserves and settles through one budget connection. If the policy demands a budget and none is connected, there is no model call. | S |
+| CTX-008 | A model-written summary is used only after a check by code, never replaces the user's own IDs, corrections and limits, never contains results of authorized tasks, and never grants anything. | S |
+| CTX-007 | Sizes per section, omissions and failures are measured without content and without IDs in metric labels. | S |
+
 ## 5. Non-functional requirements
 
 | ID | Requirement | Prio |
