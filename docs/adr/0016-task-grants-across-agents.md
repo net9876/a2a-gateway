@@ -1,6 +1,6 @@
 # ADR 0016: One task across several agents, under a grant that only shrinks
 
-Date: 2026-12-29. Status: proposed (accepted when this pull request is merged). Requirements: IDN-003, IDN-006, IDN-007, AUZ-001, AUZ-004, AUZ-005, AUZ-006, TSK-002, DLG-001, DLG-003, AUD-001. Extends ADR 0003 and ADR 0015. Counterpart: MCP Gateway ADR 0019.
+Date: 2026-12-29. Status: accepted. Requirements: IDN-003, IDN-006, IDN-007, AUZ-001, AUZ-004, AUZ-005, AUZ-006, TSK-002, DLG-001, DLG-003, AUD-001. Extends ADR 0003 and ADR 0015. Counterpart: MCP Gateway ADR 0019.
 
 ## Context
 
@@ -62,7 +62,7 @@ Agents without `requires_grant` do not see any of this. `payment-hold-user` (one
 
 - **The words come from the chat application.** A compromised chat could invent them. It would still be held to tasks it may start, to the user's roles and to the record's own access list. Only one application may start tasks.
 - **The word list is English and literal.** "Do not release it" is asked back too. An unlisted synonym passes, and then starts a task that can only read.
-- **A chain of exchanges.** At the third agent the user's token has been exchanged five times on the way, and once more for its tool. Guidance is to stay at two or three. Whether the lab tenant accepts this is **not proven until the Azure run**; `docs/multi-hop.md` keeps the result.
+- **A chain of exchanges.** At the third agent the user's token has been exchanged five times on the way, and once more for its tool. Guidance is to stay at two or three. The lab tenant accepted it on 2026-12-29 (`docs/multi-hop.md`).
 - **Agents that wait hold their caller.** Cold starts add up, so the deadlines are 150, 330 and 510 seconds inside a grant of 600.
 - **An agent can still misuse what it has.** It may repeat its one read or answer wrongly. The budget and the arguments bound the damage; they do not make the answer true.
 - **Losing the database stops every task**, by design.
