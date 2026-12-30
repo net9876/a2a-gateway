@@ -113,6 +113,6 @@ sequenceDiagram
 | An old message does not fit | short form, then left out, with a note to the model |
 | Database missing (designed) | no saving and no reading back; a running chat goes on in memory |
 
-## Long-term memory: rules, no code
+## Long-term memory (designed)
 
-If it is ever needed: only what the user asked to be remembered; each entry with its source, date, sensitivity and expiry; never a payment, a permission or an approval; readable and deletable by the user; and an entry is data to the model, never a rule.
+Only what the user asked to be remembered. Each entry has its source, date, sensitivity and expiry. Never a payment, a permission or an approval. The user can read and delete it. An entry is data to the model, never a rule.
