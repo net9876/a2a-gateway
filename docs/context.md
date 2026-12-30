@@ -242,7 +242,7 @@ The second command runs both gateways, the agents and the MCP servers as real pr
 Each step needs the owner's approval. Every switch is off by default, so step 1 only brings the Context Builder, the measurements and the field lists.
 
 1. **Images.** MCP Gateway first, then its manifests: an older image refuses `result_fields`. Then this repository's `deploy-lab`. No migration of the gateway's database.
-2. **Look at the measurements** for some days (`observability/grafana/agent-context.json`): sizes, items left out, `context_overflow`. Change the policy file by pull request, with a new version.
+2. **Look at the measurements** for some days (needs `otlp_endpoint` in Terraform; `observability/grafana/agent-context.json`): sizes, items left out, `context_overflow`. Change the policy file by pull request, with a new version.
 3. **Saved chats.** Not in Terraform yet. Needed: a database apart from the gateway's, with a role for the chat's identity only; `AGENT_STATE_URL`, `AGENT_STATE_ENTRA_AUTH=1`, `AGENT_STATE_HOURS`; `python -m agent_state.migrate` before the new revision starts. Decide first how long users' own words may be kept.
 4. **Notes.** `AGENT_STATE_NOTES=1`, after step 3.
 5. **Summaries.** `compaction.enabled` in `chat.json`. Costs one more model call when a chat gets long. Read some summaries of synthetic chats first.
@@ -263,7 +263,17 @@ With A (PAY-1042 is shared with them) and B (it is not). Uses the paid model. St
 | 7 | B signs in | Neither A's chats nor A's notes |
 | 8 | Search the logs and traces of 1 to 7 | Sizes and counts; no question, answer, note, payment or token |
 
-**Azure result: not run yet.**
+**Azure result, 2026-12-30 (rollout step 1 only):**
+
+| # | Result |
+| --- | --- |
+| 1 | Passed. Reason, risk signals and policy; 5 min 22 s, because the apps started from zero |
+| 2 | Passed. All three agents and all three tools ran again (audit); 6 s. The text is the same because the data is, and these agents write it without a model |
+| 3 | Passed. The payment server refused the read; no call to `fraud-check` or `compliance-check` |
+| 4 to 7 | Not run: saved chats and notes are off in the lab |
+| 8 | Partly. 1,153 log lines of the apps: no question, payment detail, policy text or token. The audit names the payment ID as the resource of the grant, by design. Traces and measurements were not checked: the lab's A2A apps have no `OTEL_EXPORTER_OTLP_ENDPOINT`, so they export none |
+
+"Release PAY-1042." in A's chat was refused by the planner; no agent was called.
 
 ## Operations
 
