@@ -77,6 +77,18 @@ def keys() -> Keys:
     return Keys(private=private, jwks={"keys": [jwk]})
 
 
+@pytest.fixture(autouse=True)
+def model_gateway_between(
+    request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch, tmp_path_factory: Any
+) -> None:
+    """``A2AGW_TEST_MODEL_GATEWAY=1``: the agents ask their model through the Model Gateway."""
+    if os.environ.get("A2AGW_TEST_MODEL_GATEWAY") == "1":
+        from tests.model_path import put_between
+
+        root = tmp_path_factory.mktemp("model-registry")
+        put_between(monkeypatch, root, request.getfixturevalue("keys"))
+
+
 @dataclass
 class Harness:
     gw: httpx.AsyncClient

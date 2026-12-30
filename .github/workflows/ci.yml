@@ -55,6 +55,10 @@ jobs:
         env:
           A2AGW_TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci-only@localhost:5432/modelgw
         run: uv run pytest -q -rs tests/test_model_registry_db.py tests/test_model_gateway.py tests/test_model_routing.py tests/test_model_budget.py
+      - name: the agents' own tests, through the Model Gateway
+        env:
+          A2AGW_TEST_MODEL_GATEWAY: "1"
+        run: uv run pytest -q tests/test_payment_hold_agent.py tests/test_agent_context.py tests/test_context_compaction.py tests/test_chat_orchestrator.py tests/test_chat_notes.py tests/test_user_identity.py tests/test_task_grants.py
       - run: uv run a2agw validate
       - run: uv run modelgw validate --registry deploy/lab/model-registry
       - run: uv run modelgw validate --allow-fixtures

@@ -30,6 +30,7 @@ from agent_context import (
     summarize,
     weight,
 )
+from agent_models import Models
 from openai import AsyncOpenAI, OpenAIError
 
 from chat_orchestrator.catalog import AgentOption
@@ -254,11 +255,18 @@ def _items(
 
 
 class Planner:
-    def __init__(self, client: AsyncOpenAI, model: str, budget: Budget | None = None) -> None:
+    def __init__(
+        self,
+        client: AsyncOpenAI,
+        model: str,
+        budget: Budget | None = None,
+        *,
+        gateway: bool = False,
+    ) -> None:
+        """``gateway``: ``client`` is the Model Gateway and ``model`` one of its profiles."""
         self._budget = budget or Unmetered()
         self._summary_policy = load_policy("chat-summary")
-        self._client = client
-        self._model = model
+        self._models = Models(client, model, gateway=gateway, budget=budget)
         self._policy = load_policy("chat")
 
     async def decide(
@@ -288,8 +296,8 @@ class Planner:
                     self._policy, items, tools, budget=self._budget, task=task
                 ) as request:
                     messages: Any = request.messages
-                    response = await self._client.chat.completions.create(
-                        model=self._model,
+                    response = await self._models.complete(
+                        "agent-selection",
                         messages=messages,
                         tools=tools,
                         tool_choice="required",
@@ -351,8 +359,8 @@ class Planner:
 
         async def complete(messages: list[dict[str, Any]], limit: int) -> Any:
             sent: Any = messages
-            return await self._client.chat.completions.create(
-                model=self._model, messages=sent, max_completion_tokens=limit
+            return await self._models.complete(
+                "chat-summary", messages=sent, max_completion_tokens=limit
             )
 
         turns = [Turn(s.role, s.text) for s in conversation[start:end]]

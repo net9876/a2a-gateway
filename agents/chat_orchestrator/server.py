@@ -8,6 +8,10 @@ Environment:
                        instead, never as the orchestrator (ADR 0015)
   MODEL_ENDPOINT       https://<account>.openai.azure.com/openai/v1/
   MODEL_DEPLOYMENT     chat model deployment name
+  MODEL_GATEWAY_URL    https://<model gateway>, instead of the two above, never both (ADR 0018)
+  MODEL_GATEWAY_SCOPE  api://<model gateway app>/Models.Access with A2A_GATEWAY_USER_SCOPE,
+                       else .../.default
+  MODEL_PROFILE        default "standard"
   AZURE_CLIENT_ID      the orchestrator's managed identity (unset: developer sign-in)
   SIGN_IN_TENANT_ID, SIGN_IN_CLIENT_ID   Entra app the users sign in to
   AGENT_STATE_URL      database for chats (postgresql+asyncpg://... or sqlite+aiosqlite:///...).
@@ -43,6 +47,7 @@ from urllib.parse import urlsplit
 
 import httpx
 from agent_context import export, load_policy
+from agent_models import gateway_from
 from agent_state import (
     Conflict,
     ConversationStore,
@@ -64,7 +69,14 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 from chat_orchestrator import dialogue, saved, tracing
 from chat_orchestrator import notes as note_rules
 from chat_orchestrator.dialogue import Conversation, Orchestrator
-from chat_orchestrator.gateway import USER_TOKEN, GatewayClient, TokenProvider, user_token
+from chat_orchestrator.gateway import (
+    MODEL_TOKEN,
+    USER_TOKEN,
+    GatewayClient,
+    TokenProvider,
+    model_token,
+    user_token,
+)
 from chat_orchestrator.planner import Planner
 from chat_orchestrator.sessions import MAX_CHATS, Session, Sessions, TurnLimit
 from chat_orchestrator.sign_in import EntraSignIn, LocalSignIn, SignIn, SignInError
@@ -316,7 +328,9 @@ class Chat:
         return JSONResponse(chat.view(), status_code=202)
 
     async def _run(self, chat: Conversation, session: Session) -> None:
-        USER_TOKEN.set(session.user.token)  # this task only: turns of other users have their own
+        # This task only: turns of other users have their own.
+        USER_TOKEN.set(session.user.token)
+        MODEL_TOKEN.set(session.user.model_token)
         # Saved before the turn too: if the chat was continued elsewhere, no agent is called.
         if not await self._save(chat, session):
             return
@@ -528,6 +542,7 @@ def app_from_env(env: Mapping[str, str]) -> Starlette:
     user_scope = env.get("A2A_GATEWAY_USER_SCOPE") or None
     if user_scope and dev:
         raise ValueError(f"A2A_GATEWAY_USER_SCOPE needs real sign-in, not {', '.join(dev)}")
+    models = gateway_from(env, for_user=user_scope is not None)
     tokens = _azure_tokens(env.get("AZURE_CLIENT_ID"))
 
     def provider(scope: str) -> TokenProvider:
@@ -547,6 +562,7 @@ def app_from_env(env: Mapping[str, str]) -> Starlette:
             env["SIGN_IN_CLIENT_ID"],
             lambda: tokens(EXCHANGE_SCOPE),
             user_scope,
+            models.scope if models and user_scope else None,
         )
     )
     http = httpx.AsyncClient(
@@ -562,11 +578,15 @@ def app_from_env(env: Mapping[str, str]) -> Starlette:
         http,
         trace_headers=tracing.headers,
     )
-    model = AsyncOpenAI(
-        base_url=env["MODEL_ENDPOINT"],
-        api_key=env.get("MODEL_API_KEY") or provider(MODEL_SCOPE),
-        timeout=30.0,
-        max_retries=1,
+    model = (
+        models.client(model_token if user_scope else provider(models.scope))
+        if models
+        else AsyncOpenAI(
+            base_url=env["MODEL_ENDPOINT"],
+            api_key=env.get("MODEL_API_KEY") or provider(MODEL_SCOPE),
+            timeout=30.0,
+            max_retries=1,
+        )
     )
     flush = export.configure()
     engine = make_engine(env["AGENT_STATE_URL"], env) if env.get("AGENT_STATE_URL") else None
@@ -593,7 +613,11 @@ def app_from_env(env: Mapping[str, str]) -> Starlette:
         if flush is not None:
             await asyncio.to_thread(flush)
 
-    planner = Planner(model, env["MODEL_DEPLOYMENT"])
+    planner = (
+        Planner(model, models.profile, gateway=True)
+        if models
+        else Planner(model, env["MODEL_DEPLOYMENT"])
+    )
     return Chat(Orchestrator(gateway, planner), sign_in, public_url, keeping=keeping).app(on_stop)
 
 

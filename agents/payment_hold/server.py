@@ -8,6 +8,11 @@ Environment:
   MODEL_DEPLOYMENT     chat model deployment name
   AZURE_CLIENT_ID      the agent's managed identity (unset: developer sign-in)
 
+Through the Model Gateway (ADR 0018) instead of MODEL_ENDPOINT and MODEL_DEPLOYMENT, never both:
+  MODEL_GATEWAY_URL    https://<model gateway>
+  MODEL_GATEWAY_SCOPE  api://<model gateway app>/.default; in user mode .../Models.Access
+  MODEL_PROFILE        default "standard"
+
 User mode (ADR 0015), a separate deployment: set AGENT_AUDIENCE instead of PAYMENT_HOLD_TOKEN.
   AGENT_AUDIENCE       audience of the user tokens the A2A Gateway sends
   AGENT_CLIENT_ID      this agent's app registration; it trusts AZURE_CLIENT_ID
@@ -23,6 +28,7 @@ import asyncio
 import hmac
 import logging
 import os
+from collections.abc import Callable
 
 import jwt
 from a2a.helpers.proto_helpers import new_data_part, new_task, new_text_message, new_text_part
@@ -43,6 +49,7 @@ from a2a.types import (
     TaskState,
 )
 from agent_context import export
+from agent_models import gateway_from
 from openai import AsyncOpenAI
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -55,11 +62,13 @@ from payment_hold.user import (
     ACTING_FOR,
     EXCHANGE_SCOPE,
     STATE_CALLER,
+    Exchange,
     KeyFor,
     RequireUser,
     TokenRules,
     UserContextBuilder,
     entra_exchange,
+    user_model_token,
     user_tools,
 )
 
@@ -224,18 +233,32 @@ def _a2a_app(
     return Starlette(routes=routes)
 
 
-def analyst_from_env(tools: ConnectTools | None = None) -> Analyst:
+def analyst_from_env(
+    tools: ConnectTools | None = None, exchange_for: Callable[[str], Exchange] | None = None
+) -> Analyst:
+    """``exchange_for``: user mode. Model calls then go out for the user too."""
     env = os.environ
     client_id = env.get("AZURE_CLIENT_ID")
-    model = AsyncOpenAI(
-        base_url=env["MODEL_ENDPOINT"],
-        api_key=token_provider(MODEL_SCOPE, client_id),
-        timeout=30.0,
-        max_retries=1,
+    gateway = gateway_from(env, for_user=exchange_for is not None)
+    model = (
+        AsyncOpenAI(
+            base_url=env["MODEL_ENDPOINT"],
+            api_key=token_provider(MODEL_SCOPE, client_id),
+            timeout=30.0,
+            max_retries=1,
+        )
+        if gateway is None
+        else gateway.client(
+            user_model_token(exchange_for(gateway.scope))
+            if exchange_for
+            else token_provider(gateway.scope, client_id)
+        )
     )
     tools = tools or mcp_gateway_tools(
         env["MCP_GATEWAY_URL"], token_provider(env["MCP_GATEWAY_SCOPE"], client_id)
     )
+    if gateway is not None:
+        return Analyst(model, gateway.profile, tools, gateway=True)
     return Analyst(model, env["MODEL_DEPLOYMENT"], tools)
 
 
@@ -245,15 +268,20 @@ def app_from_env(url: str) -> ASGIApp:
         return create_app(url, analyst_from_env(), env.get("PAYMENT_HOLD_TOKEN", ""))
     authority = f"https://login.microsoftonline.com/{env['TENANT_ID']}"
     keys = jwt.PyJWKClient(f"{authority}/discovery/v2.0/keys", timeout=10)
-    exchange = entra_exchange(
-        token_url=f"{authority}/oauth2/v2.0/token",
-        client_id=env["AGENT_CLIENT_ID"],
-        scope=env["MCP_GATEWAY_SCOPE"],
-        client_assertion=token_provider(EXCHANGE_SCOPE, env["AZURE_CLIENT_ID"]),
-    )
+
+    def exchange(scope: str) -> Exchange:
+        return entra_exchange(
+            token_url=f"{authority}/oauth2/v2.0/token",
+            client_id=env["AGENT_CLIENT_ID"],
+            scope=scope,
+            client_assertion=token_provider(EXCHANGE_SCOPE, env["AZURE_CLIENT_ID"]),
+        )
+
     return create_user_app(
         url,
-        analyst_from_env(user_tools(env["MCP_GATEWAY_URL"], exchange)),
+        analyst_from_env(
+            user_tools(env["MCP_GATEWAY_URL"], exchange(env["MCP_GATEWAY_SCOPE"])), exchange
+        ),
         TokenRules(f"{authority}/v2.0", env["AGENT_AUDIENCE"], env["A2A_GATEWAY_CLIENT_ID"]),
         lambda token: keys.get_signing_key_from_jwt(token).key,
     )

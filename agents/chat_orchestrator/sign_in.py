@@ -4,6 +4,11 @@ By default the sign-in only opens the chat, and calls go out under the orchestra
 With ``scope`` (ADR 0015) the sign-in also gets a token for the A2A Gateway, for this user. It stays
 in the server, in that user's session, is sent to the gateway only and is never replaced by the
 orchestrator's own token.
+
+With ``model_scope`` (ADR 0018) there is a second token, for the Model Gateway. Entra gives one
+sign-in a token for one API, so a refresh token is asked for, used once for the second API right
+away, and dropped with the MSAL application. It is never stored.
+
 The app registration has no secret: it trusts the container's managed identity (federated
 credential), whose token is the client assertion.
 """
@@ -23,6 +28,8 @@ class User:
     token: str | None = field(default=None, repr=False)
     """The user's token for the A2A Gateway, when calls go out for the user."""
     token_seconds: float | None = None
+    model_token: str | None = field(default=None, repr=False)
+    """The user's token for the Model Gateway (ADR 0018)."""
 
 
 class SignInError(Exception):
@@ -39,8 +46,16 @@ class SignIn(Protocol):
 
 class EntraSignIn:
     def __init__(
-        self, tenant_id: str, client_id: str, assertion: Callable[[], str], scope: str | None = None
+        self,
+        tenant_id: str,
+        client_id: str,
+        assertion: Callable[[], str],
+        scope: str | None = None,
+        model_scope: str | None = None,
     ) -> None:
+        if model_scope and not scope:
+            raise ValueError("a model token for the user needs a gateway token for the user")
+        self._model_scope = model_scope
         self._tenant = tenant_id
         self._client_id = client_id
         self._assertion = assertion
@@ -54,7 +69,7 @@ class EntraSignIn:
             self._client_id,
             authority=f"https://login.microsoftonline.com/{self._tenant}",
             client_credential={"client_assertion": self._assertion},
-            exclude_scopes=["offline_access"],
+            exclude_scopes=[] if self._model_scope else ["offline_access"],
         )
 
     async def begin(self, redirect_uri: str) -> tuple[str, str, dict[str, Any]]:
@@ -71,12 +86,18 @@ class EntraSignIn:
         return str(flow["auth_uri"]), str(flow["state"]), flow
 
     async def finish(self, flow: dict[str, Any], query: dict[str, str]) -> User:
-        def redeem() -> dict[str, Any]:
+        def redeem() -> tuple[dict[str, Any], dict[str, Any]]:
+            app = self._app()
             # Checks state, PKCE and nonce, and the ID token's issuer, audience and expiry.
-            return self._app().acquire_token_by_auth_code_flow(flow, query)
+            first = app.acquire_token_by_auth_code_flow(flow, query)
+            if self._model_scope is None or "access_token" not in first:
+                return first, {}
+            # A new cache per sign-in: the only account in it is the one that just signed in.
+            (account,) = app.get_accounts()
+            return first, app.acquire_token_silent([self._model_scope], account=account) or {}
 
         try:
-            result = await asyncio.to_thread(redeem)
+            result, model = await asyncio.to_thread(redeem)
         except (ValueError, RuntimeError) as exc:
             raise SignInError("sign-in was not valid") from exc
         user = user_from_claims(result.get("id_token_claims"), self._tenant)
@@ -85,7 +106,22 @@ class EntraSignIn:
         token, seconds = result.get("access_token"), result.get("expires_in")
         if not isinstance(token, str) or not token or not isinstance(seconds, int | float):
             raise SignInError("no token for the gateway")
-        return replace(user, token=token, token_seconds=float(seconds))
+        if self._model_scope is None:
+            return replace(user, token=token, token_seconds=float(seconds))
+        model_token, model_seconds = model.get("access_token"), model.get("expires_in")
+        if (
+            not isinstance(model_token, str)
+            or not model_token
+            or not isinstance(model_seconds, int | float)
+        ):
+            raise SignInError("no token for the model gateway")
+        # The session ends with whichever token ends first.
+        return replace(
+            user,
+            token=token,
+            token_seconds=float(min(seconds, model_seconds)),
+            model_token=model_token,
+        )
 
 
 def user_from_claims(claims: object, tenant_id: str) -> User:

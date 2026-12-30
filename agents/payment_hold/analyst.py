@@ -25,6 +25,7 @@ from agent_context import (
     load_policy,
     model_call,
 )
+from agent_models import Models
 from openai import AsyncOpenAI
 from opentelemetry import context as otel
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -163,10 +164,12 @@ class Analyst:
         model: str,
         connect_tools: ConnectTools,
         budget: Budget | None = None,
+        *,
+        gateway: bool = False,
     ) -> None:
+        """``gateway``: the client is the Model Gateway and ``model`` one of its profiles."""
         self._budget = budget
-        self._client = model_client
-        self._model = model
+        self._models = Models(model_client, model, gateway=gateway, budget=budget)
         self._connect = connect_tools
         self._policy = load_policy("payment-hold")
 
@@ -208,8 +211,8 @@ class Analyst:
                     self._policy, items, TOOLS, budget=self._budget, task=task
                 ) as model_request:
                     messages: Any = model_request.messages
-                    response = await self._client.chat.completions.create(
-                        model=self._model,
+                    response = await self._models.complete(
+                        "payment-analysis",
                         messages=messages,
                         tools=TOOLS,
                         tool_choice=tool_choice,
