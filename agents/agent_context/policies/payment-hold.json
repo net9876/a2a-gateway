@@ -1,0 +1,19 @@
+{
+  "schema": "context-policy/1",
+  "name": "payment-hold",
+  "version": 1,
+  "window_tokens": 16000,
+  "output_tokens": 600,
+  "budget": "measure",
+  "compaction": { "enabled": false, "keep_recent": 1, "pin_words": [] },
+  "sections": {
+    "rules": 1000,
+    "tools": 1000,
+    "request": 6500,
+    "tool_results": 8000
+  },
+  "fields": {
+    "get_payment": ["payment_id", "status", "reason"],
+    "get_hold_policy": ["reasonCode", "policyId", "version", "markdown"]
+  }
+}

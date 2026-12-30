@@ -1,0 +1,15 @@
+{
+  "schema": "context-policy/1",
+  "name": "chat-summary",
+  "version": 1,
+  "window_tokens": 16000,
+  "output_tokens": 400,
+  "budget": "measure",
+  "compaction": { "enabled": false, "keep_recent": 1, "pin_words": [] },
+  "sections": {
+    "rules": 1000,
+    "summary": 1500,
+    "history": 13000
+  },
+  "fields": {}
+}
