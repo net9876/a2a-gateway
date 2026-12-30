@@ -114,6 +114,8 @@ CHAT = _object(
                 "data_class": {"enum": list(DATA_CLASSES)},
                 "deadline_ms": {"type": "integer", "minimum": 1},
                 "correlation_id": {"type": "string", "pattern": "^[A-Za-z0-9._:-]{1,128}$"},
+                # The decision whose answer was not good enough.
+                "escalate_from": {"type": "string", "pattern": "^mgw-[0-9a-f]{32}$"},
             },
         ),
     },
@@ -164,6 +166,7 @@ class ChatRequest:
     needs: frozenset[str]
     """Capabilities this request uses."""
     stream: bool
+    escalate_from: str | None
 
 
 @dataclass(frozen=True, slots=True)
@@ -240,6 +243,7 @@ def parse_chat(body: dict[str, Any]) -> ChatRequest:
         max_output_tokens=body.get("max_completion_tokens"),
         needs=frozenset(needs),
         stream=bool(body.get("stream")),
+        escalate_from=body.get("gateway", {}).get("escalate_from"),
     )
 
 

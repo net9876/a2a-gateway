@@ -4,3 +4,4 @@ client_id_env: MODELGW_CALLER_LAB_CHAT_USER_CLIENT_ID
 on_behalf_of: true
 data_class: internal
 purposes: [agent-selection, chat-summary, retrieval]
+limits: {requests_per_minute: 60, concurrent: 4}

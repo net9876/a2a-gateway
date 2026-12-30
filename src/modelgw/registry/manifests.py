@@ -183,12 +183,18 @@ SCHEMAS: dict[str, dict[str, Any]] = {
                     "deadline_seconds": {"type": "integer", "minimum": 1, "maximum": 600},
                     "max_cost_micro_usd": _COUNT,
                 },
-                {"max_output_tokens": _COUNT},
+                {
+                    "max_output_tokens": _COUNT,
+                    # One attempt, while another candidate could still be asked.
+                    "attempt_seconds": {"type": "integer", "minimum": 1, "maximum": 600},
+                },
             ),
         },
         {
             "requires": _list({"enum": _CAPABILITIES}),
             "allow_downgrade": {"type": "boolean"},
+            # For mode "rules": measured task success, per thousand.
+            "min_score": {"type": "integer", "minimum": 0, "maximum": 1000},
             # Name an index stores with its vectors. Vectors of two spaces never mix.
             "vector_space": _NAME,
         },
@@ -202,6 +208,8 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             # The highest class this application handles. A request can raise it, never lower it.
             "data_class": _CLASS,
             "purposes": _list({"type": "string", "pattern": _PURPOSE}),
+            # Per replica (ADR 0020). They bound a mistake; they are not a budget.
+            "limits": _object({"requests_per_minute": _COUNT, "concurrent": _COUNT}),
         }
     ),
 }
@@ -324,6 +332,9 @@ class Profile:
     max_output_tokens: int | None
     requires: frozenset[str]
     allow_downgrade: bool
+    min_score: int | None
+    """Mode "rules": the cheapest candidate that measured at least this."""
+    attempt_seconds: int | None
     vector_space: str | None
 
 
@@ -334,6 +345,8 @@ class Caller:
     on_behalf_of: bool
     data_class: DataClass
     purposes: frozenset[str]
+    requests_per_minute: int
+    concurrent: int
 
     def client_id(self) -> str | None:
         return os.environ.get(self.client_id_env) or None
@@ -556,6 +569,8 @@ def _profile(
             raise ManifestError(f"{source}: needs max_output_tokens, and has no vector_space")
         if small := [c.id for c in chosen if c.model.max_output_tokens < output]:
             raise ManifestError(f"{source}: max_output_tokens is above the limit of {small}")
+    if (d["mode"] == "rules") != ("min_score" in d):
+        raise ManifestError(f"{source}: min_score belongs to every profile with rules, no other")
     if d["mode"] == "cascade":
         tiers = [c.model.tier for c in chosen]
         if len(tiers) < 2 or tiers != sorted(set(tiers)):
@@ -576,6 +591,8 @@ def _profile(
         max_output_tokens=output,
         requires=requires,
         allow_downgrade=d.get("allow_downgrade", False),
+        min_score=d.get("min_score"),
+        attempt_seconds=d["limits"].get("attempt_seconds"),
         vector_space=d.get("vector_space"),
     )
 
@@ -606,6 +623,8 @@ def build_registry(docs: Documents, *, allow_fixtures: bool = False) -> ModelReg
             on_behalf_of=d["on_behalf_of"],
             data_class=d["data_class"],
             purposes=frozenset(d["purposes"]),
+            requests_per_minute=d["limits"]["requests_per_minute"],
+            concurrent=d["limits"]["concurrent"],
         )
         for n, _, d in of("callers")
     }

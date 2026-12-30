@@ -37,6 +37,10 @@ class Settings(BaseSettings):
     dispatch_retention_days: int = Field(default=7, ge=1)
     """How long an ``Idempotency-Key`` is remembered."""
 
+    circuit_failures: int = Field(default=3, ge=1)
+    """Failures in a row until a deployment is left alone for ``circuit_seconds``."""
+    circuit_seconds: float = Field(default=30, gt=0)
+
     # Unset: the registry comes from ``registry_dir`` and keys are kept in memory. One replica.
     database_url: str | None = None
     database_entra_auth: bool = False

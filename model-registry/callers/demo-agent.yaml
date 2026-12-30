@@ -4,3 +4,4 @@ client_id_env: MODELGW_CALLER_DEMO_AGENT_CLIENT_ID
 on_behalf_of: false
 data_class: internal
 purposes: [demo]
+limits: {requests_per_minute: 60, concurrent: 4}

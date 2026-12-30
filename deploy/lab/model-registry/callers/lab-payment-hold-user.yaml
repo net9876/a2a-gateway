@@ -4,3 +4,4 @@ client_id_env: MODELGW_CALLER_LAB_PAYMENT_HOLD_USER_CLIENT_ID
 on_behalf_of: true
 data_class: confidential
 purposes: [payment-analysis]
+limits: {requests_per_minute: 60, concurrent: 4}

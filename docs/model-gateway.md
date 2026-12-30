@@ -1,6 +1,6 @@
 # Model Gateway
 
-Status, 2026-12-30: the registry and the service with static profiles are written (steps G2 to G5 of the plan). **Nothing is deployed, and no agent uses it.** Decisions: ADR [0018](adr/0018-model-gateway-service.md) (service), [0019](adr/0019-model-registry.md) (registry), [0020](adr/0020-model-routing-and-budget.md) (routing and budget). Collab task `01MB2D9YF4YQKRGSGMY9395QJB`.
+Status, 2026-12-30: the registry and the service with static profiles are written (steps G2 to G6 of the plan). **Nothing is deployed, and no agent uses it.** Decisions: ADR [0018](adr/0018-model-gateway-service.md) (service), [0019](adr/0019-model-registry.md) (registry), [0020](adr/0020-model-routing-and-budget.md) (routing and budget). Collab task `01MB2D9YF4YQKRGSGMY9395QJB`.
 
 An agent asks for a kind of model. The Model Gateway decides which approved deployment answers, calls it with its own identity, and records what was used. It runs no tools and keeps no content.
 
@@ -61,7 +61,7 @@ One Container App `a2agw-models`, internal ingress, minimum 0 replicas, own mana
 | `GET /v1/models` | profiles this caller may use, with limits |
 | `/admin/v1/…` | suspend, reinstate, registry state, decisions; role `Models.Admin` |
 
-Accepted for generation: `model` (a profile), `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `max_completion_tokens`, `stream`, and `gateway` with `version`, `purpose`, `data_class`, `deadline_ms`, `correlation_id`. Anything else is `400 unsupported_field`. `purpose` is one the caller is registered for; it may be left out if there is only one. `gateway.escalate_from` is refused until it is built (G6).
+Accepted for generation: `model` (a profile), `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `max_completion_tokens`, `stream`, and `gateway` with `version`, `purpose`, `data_class`, `deadline_ms`, `correlation_id`, `escalate_from`. Anything else is `400 unsupported_field`. `purpose` is one the caller is registered for; it may be left out if there is only one. `gateway.escalate_from` names the decision of an answer that was not good enough. It works once, for the same caller and user, with a `cascade` profile.
 
 A stream sends the usage and the `gateway` part in one last piece with an empty `choices`, then `[DONE]`. Nothing is sent before the model has named itself. A `cascade` profile does not stream, because its answer is checked first.
 
@@ -102,6 +102,23 @@ An adapter turns a checked request into one provider call and the answer back in
 - **Amazon Bedrock**, Converse and ConverseStream. Tested offline against recorded shapes; there is no AWS identity and no approved deployment, so it cannot be reached.
 
 One fact the registry must carry: Microsoft documents that the GPT-5.6 models support Chat Completions and function tools together only with reasoning effort `none`.
+
+### Which deployment answers
+
+| Mode | First choice | Afterwards |
+|---|---|---|
+| `static` | the first eligible candidate in the profile's order | fallback |
+| `rules` | the cheapest eligible candidate whose measured score is at least `min_score` | fallback |
+| `cascade` | as `static`; the candidates have rising tiers | one step up, or fallback |
+
+- **`gateway.reasons`** starts with the mode. Added are `escalated_schema` (the answer had the wrong form), `escalated_by_caller`, `fallback` and `downgrade`. `attempts` counts the calls.
+- **If a step up does not help,** the first answer is returned, and `gateway.check` says what is wrong with it. It is paid, and the agent can judge it better than the gateway.
+- **What the form check does not see:** schemas with regular expressions are not checked, because an expression from a caller could block the service. A `$ref` to an address is never fetched.
+- **`limits.max_attempts`** is 1 in the lab, so there is no fallback until somebody raises it. `limits.attempt_seconds` keeps time for the next candidate; without it one slow model can use up the whole deadline.
+- **Quota and circuit breaker.** A deployment is skipped while its registered quota is used up, after three failures in a row (30 seconds), or as long as the provider asks for in `Retry-After`. If that leaves nobody, the answer is `429` or `502` with `Retry-After`, not `422`.
+- **Limits per caller** (`limits` in its manifest) and all counters are kept per replica. With three replicas a caller can reach its limit three times. They bound a mistake; they are not a budget.
+
+Not there yet: the exact token count and the check of `max_cost_micro_usd` (G7), and latency as a rule, because nobody has measured it (G9).
 
 ## Sequences
 
@@ -163,7 +180,7 @@ sequenceDiagram
     alt B is eligible and not weaker
         M->>P2: attempt 2
         P2-->>M: answer
-        M-->>C: answer, reasons: fallback_provider
+        M-->>C: answer, reasons: fallback
     else nobody is
         M-->>C: 502 provider_unavailable, or 422 with reasons
     end
