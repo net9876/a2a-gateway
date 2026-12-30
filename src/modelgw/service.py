@@ -19,7 +19,7 @@ import anyio.to_thread
 
 from a2agw.identity.principal import Principal
 from a2agw.identity.tokens import AuthError, EntraTokenVerifier
-from modelgw import grants
+from modelgw import grants, telemetry
 from modelgw.audit import Attempt, ModelEvent, Sink
 from modelgw.budget import BudgetRefused, Ledger, Reservation
 from modelgw.contract import ChatRequest, Options, parse_chat, parse_embeddings, parse_json
@@ -235,6 +235,8 @@ class ModelService:
 
         async def tracked(piece: dict[str, Any]) -> None:
             nonlocal sent
+            if not sent:
+                event.first_piece_ms = round((time.monotonic() - started) * 1000, 1)
             sent = True
             await emit(piece)
 
@@ -262,6 +264,10 @@ class ModelService:
             raise
         finally:
             event.duration_ms = round((time.monotonic() - started) * 1000, 1)
+            try:
+                telemetry.record(event, headers, time.time_ns())
+            except Exception:  # never costs an answer or an audit line
+                log.exception("a request could not be measured")
             self._audit(event)
 
     async def _admit(
@@ -506,6 +512,7 @@ class ModelService:
                 break
             if why != "first":
                 job.reasons.append("escalated_schema" if why == "step_up" else why)
+            attempt.after_ms = round((time.monotonic() - event.began) * 1000, 1)
             event.attempts.append(attempt)
             event.show(attempt)
             try:

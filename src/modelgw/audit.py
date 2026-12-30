@@ -6,6 +6,7 @@ IDs, names, versions, sizes and codes. Never content, tool arguments or tokens (
 from __future__ import annotations
 
 import logging
+import time
 from collections.abc import Callable
 from dataclasses import asdict, dataclass, field
 from datetime import UTC, datetime
@@ -41,6 +42,8 @@ class Attempt:
     reserved_micro_usd: int | None = None
     ledger: str | None = None
     """``settled``, ``released``, ``unknown`` (all of it stays spent) or ``failed``."""
+    after_ms: float | None = None
+    """When it started, counted from the start of the request."""
     duration_ms: float | None = None
 
 
@@ -88,7 +91,11 @@ class ModelEvent:
     provider_error: str | None = None
 
     detail: dict[str, Any] | None = None
+    first_piece_ms: float | None = None
+    """Of a stream."""
     duration_ms: float | None = None
+    began: float = field(default_factory=time.monotonic)
+    """On this process's clock; not written."""
     time: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     def of(self, principal: Principal) -> None:
@@ -107,7 +114,7 @@ class ModelEvent:
         self.cost_micro_usd = sum(costs) if self.billed == "yes" else None
 
     def to_json(self) -> str:
-        d = {k: v for k, v in asdict(self).items() if v is not None}
+        d = {k: v for k, v in asdict(self).items() if v is not None and k != "began"}
         d["attempts"] = [{k: v for k, v in a.items() if v is not None} for a in d["attempts"]]
         if len(self.attempts) < 2 and not any(a.ledger for a in self.attempts):  # all said above
             del d["attempts"]

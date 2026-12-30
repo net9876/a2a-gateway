@@ -163,6 +163,25 @@ Two agents call a model: the chat and the payment-hold analyst. Settings of an a
 
 The agents' own tests run in CI a second time with the real service in between (`A2AGW_TEST_MODEL_GATEWAY=1`).
 
+### Telemetry
+
+Every request gives one span `modelgw.request`, in the caller's trace if it sent one, and under it one span `modelgw.attempt` for each call to a provider. The metrics are made from the same audit event, so the three cannot disagree:
+
+| Metric | Labels |
+|---|---|
+| `modelgw.request.duration` | profile, decision, reason |
+| `modelgw.request.first_piece` (streams) | profile |
+| `modelgw.attempts` | profile, deployment, why, result, billed |
+| `modelgw.attempt.duration` | profile, deployment, result |
+| `modelgw.tokens` | profile, deployment, type |
+| `modelgw.cost` (micro-USD) | profile, deployment |
+
+- Only names from the registry, codes and numbers are exported. Users, tasks, grants, decision IDs and content are not; the audit line has the IDs and the trace ID.
+- The attempt span names the deployment, the model and the version of its price; the request span the versions of profile and policy.
+- A call whose cost is unknown is missing from `modelgw.cost` and counted in `modelgw.attempts` with `billed="unknown"`.
+- Nothing is exported without `OTEL_EXPORTER_OTLP_ENDPOINT` (ADR 0005). If measuring fails, the answer and the audit line still go out.
+- Dashboard: [`observability/grafana/model-gateway.json`](../observability/grafana/model-gateway.json). A test compares its names with the metrics. It has not been opened in Grafana yet.
+
 ## Sequences
 
 Normal:

@@ -1,0 +1,417 @@
+{
+  "uid": "model-gateway",
+  "title": "Model Gateway",
+  "description": "Requests, refusals, attempts, latency and cost (docs/model-gateway.md). Metric names assume Grafana Cloud's default OTLP-to-Prometheus translation. Not yet seen with real data.",
+  "tags": [
+    "modelgw"
+  ],
+  "timezone": "utc",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Metrics",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {},
+        "hide": 0
+      },
+      {
+        "name": "profile",
+        "label": "Profile",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(modelgw_request_duration_seconds_count, profile)",
+          "refId": "profile"
+        },
+        "definition": "label_values(modelgw_request_duration_seconds_count, profile)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 2,
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "type": "timeseries",
+      "title": "Requests",
+      "id": 1,
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "reqps"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (profile, decision) (rate(modelgw_request_duration_seconds_count{profile=~\"$profile\"}[$__rate_interval]))",
+          "legendFormat": "{{profile}} {{decision}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Refusals and errors by reason",
+      "id": 2,
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (reason) (increase(modelgw_request_duration_seconds_count{profile=~\"$profile\",decision!=\"allow\"}[$__rate_interval]))",
+          "legendFormat": "{{reason}}"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Share refused",
+      "id": 3,
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(modelgw_request_duration_seconds_count{profile=~\"$profile\",decision=\"deny\"}[$__range])) / sum(increase(modelgw_request_duration_seconds_count{profile=~\"$profile\"}[$__range]))",
+          "legendFormat": "refused"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Request duration, p95",
+      "id": 4,
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, profile) (rate(modelgw_request_duration_seconds_bucket{profile=~\"$profile\",decision=\"allow\"}[$__rate_interval])))",
+          "legendFormat": "{{profile}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "First piece of a stream, p95",
+      "id": 5,
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, profile) (rate(modelgw_request_first_piece_seconds_bucket{profile=~\"$profile\"}[$__rate_interval])))",
+          "legendFormat": "{{profile}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Provider call, p95",
+      "id": 6,
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 7
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, deployment) (rate(modelgw_attempt_duration_seconds_bucket{profile=~\"$profile\"}[$__rate_interval])))",
+          "legendFormat": "{{deployment}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Step up, fallback, downgrade",
+      "id": 7,
+      "description": "A step up follows an answer of the wrong form. A fallback follows no answer.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 0,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (why) (increase(modelgw_attempts_total{profile=~\"$profile\",why!=\"first\"}[$__rate_interval]))",
+          "legendFormat": "{{why}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Provider results",
+      "id": 8,
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 8,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (deployment, result) (increase(modelgw_attempts_total{profile=~\"$profile\"}[$__rate_interval]))",
+          "legendFormat": "{{deployment}} {{result}}"
+        }
+      ]
+    },
+    {
+      "type": "stat",
+      "title": "Calls with unknown cost",
+      "id": 9,
+      "description": "Their cost is missing from the cost panel. A budget counts them in full.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 8,
+        "x": 16,
+        "y": 14
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(modelgw_attempts_total{profile=~\"$profile\",billed=\"unknown\"}[$__range])) or vector(0)",
+          "legendFormat": "calls"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Known cost, USD",
+      "id": 10,
+      "description": "At the registered price, without discounts. Not an invoice.",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 0,
+        "y": 21
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (profile, deployment) (increase(modelgw_cost_total{profile=~\"$profile\"}[$__rate_interval])) / 1e6",
+          "legendFormat": "{{profile}} {{deployment}}"
+        }
+      ]
+    },
+    {
+      "type": "timeseries",
+      "title": "Tokens",
+      "id": 11,
+      "description": "",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 7,
+        "w": 12,
+        "x": 12,
+        "y": 21
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short"
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (deployment, type) (increase(modelgw_tokens_total{profile=~\"$profile\"}[$__rate_interval]))",
+          "legendFormat": "{{deployment}} {{type}}"
+        }
+      ]
+    }
+  ]
+}
