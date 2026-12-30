@@ -29,6 +29,7 @@ uv run python scripts/e2e_multi_hop.py --mcp-gateway ../mcp-gateway   # one task
 uv run a2agw grants show|revoke <id>   # one task's grant tree
 uv run python scripts/evaluate_routing.py [--check]   # routing strategies on labelled cases, simulated (evals/minibank)
 uv run python scripts/e2e_model_gateway.py --mcp-gateway ../mcp-gateway   # Model Gateway between agents and models, stand-in models
+terraform -chdir=infra/terraform/envs/minibank-lab test   # offline, mock providers (after init -backend=false in a copy without state)
 uv run python scripts/load_test.py   # gateway overhead, about a minute (docs/load-test.md)
 PYTHONPATH=agents AGENT_STATE_URL=… uv run python -m agent_state.migrate   # tables for saved chats (docs/context.md)
 uv run python scripts/compare_context.py   # model requests before and after the Context Builder, no cost (docs/context.md)

@@ -54,7 +54,7 @@ jobs:
       - name: model registry, routing and budget race on PostgreSQL
         env:
           A2AGW_TEST_DATABASE_URL: postgresql+asyncpg://postgres:ci-only@localhost:5432/modelgw
-        run: uv run pytest -q -rs tests/test_model_registry_db.py tests/test_model_gateway.py tests/test_model_routing.py tests/test_model_budget.py
+        run: uv run pytest -q -rs tests/test_model_registry_db.py tests/test_model_database_role.py tests/test_model_gateway.py tests/test_model_routing.py tests/test_model_budget.py
       - name: the agents' own tests, through the Model Gateway
         env:
           A2AGW_TEST_MODEL_GATEWAY: "1"
@@ -87,6 +87,23 @@ jobs:
         env:
           A2AGW_TEST_OPA_URL: http://localhost:8181
         run: uv run pytest -q -rs tests/test_policy.py
+
+  terraform:
+    # Offline: providers are mocks in the tests, no sign-in, no state. Plans against Azure and
+    # every apply are made by a person (scripts/lab-deploy.ps1).
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: infra/terraform/envs/minibank-lab
+    steps:
+      - uses: actions/checkout@v7
+      - uses: hashicorp/setup-terraform@v4.0.1
+        with:
+          terraform_version: 1.15.4
+      - run: terraform fmt -check -recursive
+      - run: terraform init -backend=false -input=false -lockfile=readonly
+      - run: terraform validate
+      - run: terraform test
 
   interop:
     # Callers and agents on the JavaScript and Go SDKs, through the gateway (tests/interop).

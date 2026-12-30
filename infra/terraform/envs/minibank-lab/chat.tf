@@ -36,17 +36,17 @@ locals {
   chat_url   = "https://${local.chat_app}.${data.azurerm_container_app_environment.shared.default_domain}"
   chat_count = var.chat_enabled ? 1 : 0
   chat_users = var.chat_enabled ? setunion(var.chat_user_object_ids, [data.azuread_client_config.current.object_id]) : []
+  # The second token at sign-in, for the Model Gateway, needs one refresh (ADR 0018).
+  chat_sign_in = concat(["openid", "profile"], contains(var.model_gateway_agents, "chat") ? ["offline_access"] : [])
   chat_env = var.chat_enabled ? merge({
     AZURE_CLIENT_ID   = azurerm_user_assigned_identity.chat[0].client_id
     CHAT_PUBLIC_URL   = local.chat_url
     A2A_GATEWAY_URL   = local.public_url
     A2A_GATEWAY_SCOPE = "api://${azuread_application.gateway.client_id}/.default"
-    MODEL_ENDPOINT    = "https://${var.model.account}.openai.azure.com/openai/v1/"
-    MODEL_DEPLOYMENT  = var.model.deployment
     SIGN_IN_TENANT_ID = local.tenant_id
     SIGN_IN_CLIENT_ID = azuread_application.chat[0].client_id
     OTEL_SERVICE_NAME = local.chat_app
-    }, local.otlp_env, local.chat_state_env, var.user_identity_enabled ? {
+    }, local.model_env["chat"], local.otlp_env, local.chat_state_env, var.user_identity_enabled ? {
     A2A_GATEWAY_USER_SCOPE = "api://${azuread_application.gateway.client_id}/A2A.Access"
   } : {}) : {}
 }
@@ -108,7 +108,7 @@ resource "azuread_application" "chat" {
   required_resource_access {
     resource_app_id = data.azuread_service_principal.graph.client_id
     dynamic "resource_access" {
-      for_each = ["openid", "profile"]
+      for_each = local.chat_sign_in
       content {
         id   = data.azuread_service_principal.graph.oauth2_permission_scope_ids[resource_access.value]
         type = "Scope"
@@ -143,12 +143,12 @@ resource "azuread_app_role_assignment" "chat_user" {
 }
 
 # Users cannot consent to an app that requires assignment, so the consent is given here: who the
-# user is (openid, profile), nothing else.
+# user is (openid, profile), nothing else; with the Model Gateway also offline_access.
 resource "azuread_service_principal_delegated_permission_grant" "chat" {
   count                                = local.chat_count
   service_principal_object_id          = azuread_service_principal.chat[0].object_id
   resource_service_principal_object_id = data.azuread_service_principal.graph.object_id
-  claim_values                         = ["openid", "profile"]
+  claim_values                         = local.chat_sign_in
 }
 
 # --- the app ---------------------------------------------------------------------------------

@@ -97,6 +97,7 @@ resource "azurerm_role_assignment" "otlp_reader" {
     { payment-hold = azurerm_user_assigned_identity.payment_hold.principal_id },
     { for i in azurerm_user_assigned_identity.chat : "chat" => i.principal_id },
     { for i in azurerm_user_assigned_identity.payment_hold_user : "payment-hold-user" => i.principal_id },
+    { for i in azurerm_user_assigned_identity.models : "models" => i.principal_id },
   ) : {}
   scope                = local.otlp_secret_scope
   role_definition_name = "Key Vault Secrets User"

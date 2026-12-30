@@ -154,6 +154,7 @@ Two agents call a model: the chat and the payment-hold analyst. Settings of an a
 | `MODEL_GATEWAY_URL` | switches it on. Unset: everything works as before |
 | `MODEL_GATEWAY_SCOPE` | `…/Models.Access` for an agent that works for a user, `…/.default` for one that works as itself. The wrong kind stops the agent at start |
 | `MODEL_PROFILE` | the profile; `standard` if unset |
+| `MODEL_GATEWAY_SECONDS` | how long to wait for an answer, 35 to 120; more than 35 only where the gateway scales to zero and must start first |
 
 - `MODEL_ENDPOINT`, `MODEL_DEPLOYMENT` or `MODEL_API_KEY` next to it stop the agent at start: there is no way around the gateway.
 - **Whose token.** The payment-hold agent exchanges its user's token (on-behalf-of), once per analysis. The chat gets a second token at sign-in. Entra gives one sign-in a token for one API only, so the chat then also asks for `offline_access`, uses the refresh token once, right away, and drops it. Nothing falls back to the agent's own identity.
@@ -316,6 +317,6 @@ Small pull requests, all against `main`, in this order. Each keeps the lab as it
 | G9 | M6 | labelled cases, harness (fixed, rules, cascade; semantic and adaptive offline), spans, metrics, dashboard | G6 | reproducible report, marked *simulated*; test that no content is exported | none needed |
 | G10 | M7 | `scripts/e2e_model_gateway.py`, image, CI jobs, Terraform (off), runbook | G8, G9 | PAY-1042 with real processes and stand-in models, two users, all failure cases of the task; `terraform validate` in CI | switch stays off |
 
-After G10, one step at a time, each with the owner's approval: evaluate with real models (paid calls), Terraform and access rights, rollout with the chat's summary first, then the payment-hold agent, then the chat, and last the removal of the agents' own right to the models.
+After G10, one step at a time, each with the owner's approval: evaluate with real models (paid calls), Terraform and access rights, rollout one agent after the other (payment-hold as itself, payment-hold for users, chat), and last the removal of the agents' own right to the models. Steps, smoke tests and the way back: [model-gateway-rollout.md](model-gateway-rollout.md).
 
 **Outside this plan:** the shared budget ledger. G7 ends at its port, and the report says "integration pending" until the ledger exists.

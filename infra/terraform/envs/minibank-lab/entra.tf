@@ -3,13 +3,15 @@
 # (they would land in state): scripts/lab-caller-secret.ps1 makes short-lived ones.
 
 locals {
-  app_roles = {
+  app_roles = merge({
     "A2a.Agents"   = { description = "Call agents through the gateway (registered callers only)", members = ["Application"] }
     "A2a.Admin"    = { description = "Administer the gateway (/admin/v1)", members = ["Application"] }
     "A2a.Users"    = { description = "Sign in through a registered application; opens no agent (ADR 0015)", members = ["User"] }
     "A2a.Grants"   = { description = "MCP Gateway only: ask whether a task grant is still valid (ADR 0016)", members = ["Application"] }
     "A2a.Payments" = { description = "Ask the payment agent, as a signed-in user (ADR 0015)", members = ["User"] }
-  }
+    }, var.model_gateway_enabled ? {
+    "A2a.GrantStatus" = { description = "Model Gateway only: ask whether a task grant is still valid (ADR 0018)", members = ["Application"] }
+  } : {})
   callers = {
     "a2agw-orchestrator-lab" = { roles = ["A2a.Agents"], purpose = "Lab caller: tests/test_deployed.py and examples." }
     "a2agw-admin-lab"        = { roles = ["A2a.Admin"], purpose = "Lab operator client for the admin API." }

@@ -276,3 +276,16 @@ async def test_sign_in_gets_both_tokens_or_fails(monkeypatch: pytest.MonkeyPatch
 def test_the_package_knows_neither_gateway_service() -> None:
     text = (ROOT / "agents" / "agent_models" / "__init__.py").read_text(encoding="utf-8")
     assert "modelgw" not in text and "a2agw" not in text
+
+
+@pytest.mark.req("MGW-006")
+def test_the_wait_for_a_sleeping_gateway_is_a_setting_with_limits() -> None:
+    def seconds(value: str) -> float:
+        found = gateway_from({**MACHINE, "MODEL_GATEWAY_SECONDS": value}, for_user=False)
+        assert found is not None
+        return found.seconds
+
+    assert (seconds(""), seconds("90")) == (35.0, 90.0)
+    for value in ("5", "600", "nan"):
+        with pytest.raises(ValueError, match="MODEL_GATEWAY_SECONDS"):
+            seconds(value)

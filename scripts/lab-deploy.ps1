@@ -90,8 +90,34 @@ if (Select-String -Path (Join-Path $TfDir 'terraform.tfvars') -Pattern '^\s*chat
   $chatImage = @("-var=chat_image=a2agw-chat@$chat")
 }
 
+[string[]] $modelImage = @()
+if (Select-String -Path (Join-Path $TfDir 'terraform.tfvars') -Pattern '^\s*model_gateway_enabled\s*=\s*true' -Quiet) {
+  $models = $null  # optional app (ADR 0018), can be missing on its own
+  try { $models = az containerapp show -g $ResourceGroup -n a2agw-models --query 'properties.template.containers[0].image' -o tsv 2>$null } catch { }
+  if ($models -and -not $BuildImages) { $models = ($models -split '@')[1] }
+  else {
+    az acr build -r $acr -t "a2agw-model:$ImageTag" --build-arg "REGISTRY_RELEASE=$(git -C $Root log -1 --format=%ct)" -f docker/model-gateway.Dockerfile $Root --no-logs -o none
+    $models = az acr repository show -n $acr --image "a2agw-model:$ImageTag" --query digest -o tsv
+  }
+  Write-Host "a2agw-model@$models"
+  $modelImage = @("-var=model_gateway_image=a2agw-model@$models")
+  $exists = $null
+  try { $exists = az containerapp show -g $ResourceGroup -n a2agw-models --query name -o tsv 2>$null } catch { }
+  if (-not $exists) {  # its first start needs the role and the tables, so the job runs before the app exists
+    [string[]] $images = @("-var=gateway_image=a2agw@$gw", "-var=echo_image=a2agw-echo@$echo", "-var=payment_hold_image=a2agw-payment-hold@$hold") + $chatImage + $modelImage
+    terraform "-chdir=$TfDir" apply '-input=false' @approve @images '-target=azurerm_container_app_job.models_db'
+    $run = az containerapp job start -g $ResourceGroup -n caj-a2agw-models-db --query name -o tsv
+    foreach ($i in 1..60) {
+      $status = az containerapp job execution show -g $ResourceGroup -n caj-a2agw-models-db --job-execution-name $run --query properties.status -o tsv
+      if ($status -in 'Succeeded', 'Failed', 'Stopped', 'Degraded') { break }
+      Start-Sleep -Seconds 5
+    }
+    if ($status -ne 'Succeeded') { throw "model gateway database: $status" }
+  }
+}
+
 Write-Host '== 4/4 infrastructure and apps'
-terraform "-chdir=$TfDir" apply '-input=false' @approve "-var=gateway_image=a2agw@$gw" "-var=echo_image=a2agw-echo@$echo" "-var=payment_hold_image=a2agw-payment-hold@$hold" @chatImage
+terraform "-chdir=$TfDir" apply '-input=false' @approve "-var=gateway_image=a2agw@$gw" "-var=echo_image=a2agw-echo@$echo" "-var=payment_hold_image=a2agw-payment-hold@$hold" @chatImage @modelImage
 $url = terraform "-chdir=$TfDir" output -raw gateway_url
 Wait-GatewayReady $url
 Write-Host "gateway: $url  (A2AGW_DEPLOYED_URL for tests/test_deployed.py)"
