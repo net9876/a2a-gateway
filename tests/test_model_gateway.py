@@ -18,6 +18,7 @@ from modelgw.app import create_app
 from modelgw.audit import ModelEvent
 from modelgw.config import Settings
 from modelgw.providers.azure_openai import AzureOpenAI
+from modelgw.providers.bedrock import Bedrock
 from modelgw.registry.manifests import read_documents
 from tests.conftest import ISSUER, Keys
 from tests.test_model_registry import SAMPLES
@@ -108,7 +109,9 @@ async def make(keys: Keys, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> A
     async def token() -> str:
         return "service-token"
 
-    def build(edit: Callable[[Any], None] | None = None, **settings: Any) -> Gateway:
+    def build(
+        edit: Callable[[Any], None] | None = None, bedrock: Any = None, **settings: Any
+    ) -> Gateway:
         docs = copy.deepcopy(read_documents(SAMPLES))
         if edit:
             edit(docs.items)
@@ -126,15 +129,21 @@ async def make(keys: Keys, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> A
             "issuer": ISSUER,
             "audiences": [AUDIENCE],
             "admin_client_ids": ["host-app"],
-            "endpoints": {"local-azure-openai": "https://models.test"},
+            "endpoints": {
+                "local-azure-openai": "https://models.test",
+                "local-bedrock": "https://bedrock.test",
+            },
             "registry_refresh_seconds": 3600,
             **settings,
         }
+        adapters: dict[str, Any] = {"azure-openai": AzureOpenAI(upstream, token)}
+        if bedrock is not None:
+            adapters["bedrock"] = Bedrock(bedrock)
         events: list[ModelEvent] = []
         app = create_app(
             Settings(**config),
             jwks=jwks,
-            adapters={"azure-openai": AzureOpenAI(upstream, token)},
+            adapters=adapters,
             audit=events.append,
         )
         http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mgw.test")
@@ -225,7 +234,6 @@ async def test_the_openai_client_works_with_it(make: Make) -> None:
         ({"endpoint": "https://evil.example"}, "unsupported_field", "endpoint"),
         ({"temperature": 1}, "unsupported_field", "temperature"),
         ({"gateway": {"task": "x"}}, "unsupported_field", "gateway/task"),
-        ({"stream": True}, "unsupported_field", "stream"),
         ({"messages": [{"role": "user", "content": "x", "name": "n"}]}, None, "messages/0/name"),
         ({"messages": [{"role": "boss", "content": "x"}]}, "invalid_request", "messages/0/role"),
         ({"messages": []}, "invalid_request", "messages"),

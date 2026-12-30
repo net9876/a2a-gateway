@@ -48,6 +48,9 @@ class ModelEvent:
     billed: Literal["yes", "no", "unknown"] | None = None
     """Whether the provider will charge this call."""
     finish_reason: str | None = None
+    stream: bool | None = None
+    inputs: int | None = None
+    """Texts in an embeddings request."""
     provider_error: str | None = None
 
     detail: dict[str, Any] | None = None

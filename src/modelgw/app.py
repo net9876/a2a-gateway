@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from collections.abc import AsyncGenerator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
@@ -13,6 +14,7 @@ from starlette.applications import Starlette
 from starlette.requests import Request
 from starlette.responses import JSONResponse, Response
 from starlette.routing import Route
+from starlette.types import Receive, Scope, Send
 
 from a2agw.identity.tokens import (
     EntraTokenVerifier,
@@ -29,7 +31,7 @@ from modelgw.errors import GatewayError
 from modelgw.providers.azure_openai import AzureOpenAI, entra_token
 from modelgw.providers.base import Adapter
 from modelgw.registry.manifests import ModelRegistry, load_registry
-from modelgw.service import ModelService
+from modelgw.service import Emit, ModelService, ReadBody
 from modelgw.state import MemoryState, SqlState, State
 from modelgw.store import db
 from modelgw.store import registry as store
@@ -56,6 +58,72 @@ async def read_body(request: Request, limit: int) -> bytes:
             raise GatewayError("request_too_large", "The request is too large.", limit_bytes=limit)
         chunks.append(chunk)
     return b"".join(chunks)
+
+
+class ModelCall(Response):
+    """Runs one model call and sends its answer, whole or as server-sent events.
+
+    If the caller goes away, the call is cancelled, and with it the request to the provider.
+    """
+
+    def __init__(
+        self,
+        handle: Callable[[Mapping[str, str], ReadBody, Emit], Awaitable[dict[str, Any] | None]],
+        request: Request,
+        max_bytes: int,
+    ) -> None:
+        super().__init__()
+        self._handle = handle
+        self._request = request
+        self._max_bytes = max_bytes
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        streaming = False
+        response: Response | None = None
+        body_read = anyio.Event()
+
+        async def read() -> bytes:
+            raw = await read_body(self._request, self._max_bytes)
+            body_read.set()
+            return raw
+
+        async def write(text: str, more: bool) -> None:
+            chunk = text.encode()
+            await send({"type": "http.response.body", "body": chunk, "more_body": more})
+
+        async def emit(piece: dict[str, Any]) -> None:
+            nonlocal streaming
+            if not streaming:
+                streaming = True
+                headers = [
+                    (b"content-type", b"text/event-stream; charset=utf-8"),
+                    (b"cache-control", b"no-store"),
+                ]
+                await send({"type": "http.response.start", "status": 200, "headers": headers})
+            await write(f"data: {json.dumps(piece, ensure_ascii=False)}\n\n", True)
+            # An error is the last thing in a stream: no [DONE] after it.
+            if "error" in piece:
+                await write("", False)
+            elif piece.get("choices") == []:
+                await write("data: [DONE]\n\n", False)
+
+        async with anyio.create_task_group() as tasks:
+
+            async def watch() -> None:
+                await body_read.wait()
+                while (await receive())["type"] != "http.disconnect":
+                    pass
+                tasks.cancel_scope.cancel()
+
+            tasks.start_soon(watch)
+            try:
+                answer = await self._handle(self._request.headers, read, emit)
+                response = JSONResponse(answer) if answer is not None else None
+            except GatewayError as exc:
+                response = error_response(exc)
+            tasks.cancel_scope.cancel()
+        if response is not None:
+            await response(scope, receive, send)
 
 
 def build_verifier(
@@ -139,11 +207,16 @@ def create_app(
 
         return endpoint
 
-    async def chat(request: Request) -> dict[str, Any]:
-        async def read() -> bytes:
-            return await read_body(request, settings.max_request_bytes)
+    async def chat(request: Request) -> Response:
+        return ModelCall(service.chat, request, settings.max_request_bytes)
 
-        return await service.chat(request.headers, read)
+    async def embeddings(request: Request) -> Response:
+        async def make(
+            headers: Mapping[str, str], read: ReadBody, _: Emit
+        ) -> dict[str, Any] | None:
+            return await service.embeddings(headers, read)
+
+        return ModelCall(make, request, settings.max_request_bytes)
 
     async def models(request: Request) -> dict[str, Any]:
         return await service.profiles(request.headers)
@@ -185,7 +258,8 @@ def create_app(
     routes = [
         Route("/healthz", healthz),
         Route("/readyz", readyz),
-        Route("/v1/chat/completions", guarded(chat), methods=["POST"]),
+        Route("/v1/chat/completions", chat, methods=["POST"]),
+        Route("/v1/embeddings", embeddings, methods=["POST"]),
         Route("/v1/models", guarded(models)),
     ]
     if sql is not None:

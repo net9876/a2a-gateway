@@ -2,15 +2,18 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
+import json
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable
+from contextlib import asynccontextmanager
 from typing import Any, cast
 
 import httpx
 
-from modelgw.providers.base import Answer, ProviderError, Usage
+from modelgw.providers.base import Answer, Piece, ProviderError, Usage, Vectors
 from modelgw.registry.manifests import Deployment
 
 TokenProvider = Callable[[], Awaitable[str]]
+_SHAPE = (ValueError, KeyError, IndexError, TypeError, AttributeError)
 
 
 def entra_token(scope: str, azure_client_id: str | None) -> TokenProvider:
@@ -101,42 +104,121 @@ def _choice(raw: dict[str, Any]) -> dict[str, Any]:
     return {"index": 0, "finish_reason": raw["finish_reason"], "message": message}
 
 
+def _piece(data: dict[str, Any]) -> Piece:
+    delta: dict[str, Any] = {}
+    finish: str | None = None
+    if data.get("choices"):
+        choice = data["choices"][0]
+        finish = choice.get("finish_reason")
+        source: dict[str, Any] = choice.get("delta") or {}
+        delta = {k: source[k] for k in ("role", "content", "refusal") if source.get(k) is not None}
+        calls: list[dict[str, Any]] = []
+        for c in cast(list[dict[str, Any]], source.get("tool_calls") or []):
+            function: dict[str, Any] = c.get("function") or {}
+            call: dict[str, Any] = {
+                k: c[k] for k in ("index", "id", "type") if c.get(k) is not None
+            }
+            call["function"] = {k: function[k] for k in ("name", "arguments") if k in function}
+            calls.append(call)
+        if calls:
+            delta["tool_calls"] = calls
+    return Piece(data.get("model") or None, delta or None, finish, _usage(data.get("usage")))
+
+
 class AzureOpenAI:
     def __init__(self, client: httpx.AsyncClient, token: TokenProvider) -> None:
         self._client = client
         self._token = token
 
     def expects(self, deployment: Deployment) -> str:
-        return f"{deployment.model.family}-{deployment.model.version}"
+        model = deployment.model
+        if model.kind == "embedding":  # the answer does not carry its version
+            return model.family
+        return f"{model.family}-{model.version}"
 
-    async def chat(
-        self, deployment: Deployment, address: str, body: dict[str, Any], max_output_tokens: int
-    ) -> Answer:
+    def supports(self, body: dict[str, Any]) -> bool:
+        return True
+
+    @asynccontextmanager
+    async def _post(
+        self, url: str, body: dict[str, Any], *, stream: bool = False
+    ) -> AsyncGenerator[httpx.Response]:
         try:
             token = await self._token()
         except Exception as exc:
             raise ProviderError("unavailable", billed="no") from exc
+        request = self._client.build_request(
+            "POST", url, json=body, headers={"Authorization": f"Bearer {token}"}
+        )
+        try:
+            resp = await self._client.send(request, stream=True)
+            try:
+                if not stream or resp.status_code != 200:
+                    await resp.aread()
+                if resp.status_code != 200:
+                    raise _failed(resp)
+                yield resp
+            finally:
+                await resp.aclose()
+        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
+            raise ProviderError("unavailable", billed="no") from exc
+        except httpx.HTTPError as exc:
+            raise ProviderError("unavailable", billed="unknown") from exc
+        except _SHAPE as exc:  # not the answer we know
+            raise ProviderError("unavailable", billed="unknown") from exc
+
+    async def chat(
+        self, deployment: Deployment, address: str, body: dict[str, Any], max_output_tokens: int
+    ) -> Answer:
         sent = {
             **body,
             "model": deployment.provider_deployment,
             "max_completion_tokens": max_output_tokens,
         }
-        try:
-            resp = await self._client.post(
-                f"{address}/openai/v1/chat/completions",
-                json=sent,
-                headers={"Authorization": f"Bearer {token}"},
-            )
-        except (httpx.ConnectError, httpx.ConnectTimeout, httpx.PoolTimeout) as exc:
-            raise ProviderError("unavailable", billed="no") from exc
-        except httpx.HTTPError as exc:
-            raise ProviderError("unavailable", billed="unknown") from exc
-        if resp.status_code != 200:
-            raise _failed(resp)
-        try:
+        async with self._post(f"{address}/openai/v1/chat/completions", sent) as resp:
             data = resp.json()
             return Answer(
                 str(data["model"]), _choice(data["choices"][0]), _usage(data.get("usage"))
             )
-        except (ValueError, KeyError, IndexError, TypeError, AttributeError) as exc:
-            raise ProviderError("unavailable", billed="unknown") from exc
+
+    async def stream(
+        self, deployment: Deployment, address: str, body: dict[str, Any], max_output_tokens: int
+    ) -> AsyncIterator[Piece]:
+        sent = {
+            **body,
+            "model": deployment.provider_deployment,
+            "max_completion_tokens": max_output_tokens,
+            "stream": True,
+            "stream_options": {"include_usage": True},
+        }
+        url = f"{address}/openai/v1/chat/completions"
+        async with self._post(url, sent, stream=True) as resp:
+            async for line in resp.aiter_lines():
+                if not line.startswith("data:"):
+                    continue
+                text = line[5:].strip()
+                if text == "[DONE]":
+                    return
+                data = json.loads(text)
+                if "error" in data:
+                    break
+                yield _piece(data)
+        raise ProviderError("unavailable", billed="unknown")
+
+    async def embed(
+        self, deployment: Deployment, address: str, inputs: list[str], encoding: str
+    ) -> Vectors:
+        sent = {
+            "model": deployment.provider_deployment,
+            "input": inputs,
+            "encoding_format": encoding,
+        }
+        async with self._post(f"{address}/openai/v1/embeddings", sent) as resp:
+            data = resp.json()
+            rows = sorted(data["data"], key=lambda row: row["index"])
+            usage = _usage(data.get("usage"))
+            return Vectors(
+                str(data["model"]),
+                [row["embedding"] for row in rows],
+                usage.input_tokens if usage else None,
+            )

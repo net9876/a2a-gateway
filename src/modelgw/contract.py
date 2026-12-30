@@ -118,23 +118,70 @@ CHAT = _object(
         ),
     },
 )
+EMBEDDINGS = _object(
+    {
+        "model": CHAT["properties"]["model"],
+        "input": {
+            "anyOf": [
+                {"type": "string", "minLength": 1},
+                {
+                    "type": "array",
+                    "minItems": 1,
+                    "maxItems": 2048,
+                    "items": {"type": "string", "minLength": 1},
+                },
+            ]
+        },
+    },
+    {
+        "encoding_format": {"enum": ["float", "base64"]},
+        "gateway": CHAT["properties"]["gateway"],
+    },
+)
+_EMBEDDINGS = jsonschema.Draft202012Validator(EMBEDDINGS)
 _CHAT = jsonschema.Draft202012Validator(CHAT)
 _MESSAGE = {role: jsonschema.Draft202012Validator(s) for role, s in _MESSAGES.items()}
 _FORWARDED = ("messages", "tools", "tool_choice", "parallel_tool_calls", "response_format")
 
 
 @dataclass(frozen=True, slots=True)
-class ChatRequest:
+class Options:
+    """The parts both kinds of request share."""
+
     profile: str
+    purpose: str | None
+    data_class: DataClass | None
+    deadline_ms: int | None
+    correlation_id: str | None
+
+
+@dataclass(frozen=True, slots=True)
+class ChatRequest:
+    options: Options
     forward: dict[str, Any]
     """What the provider gets, unchanged."""
     max_output_tokens: int | None
     needs: frozenset[str]
     """Capabilities this request uses."""
-    purpose: str | None
-    data_class: DataClass | None
-    deadline_ms: int | None
-    correlation_id: str | None
+    stream: bool
+
+
+@dataclass(frozen=True, slots=True)
+class EmbeddingRequest:
+    options: Options
+    inputs: list[str]
+    encoding: str
+
+
+def _options(body: dict[str, Any]) -> Options:
+    ext = body.get("gateway", {})
+    return Options(
+        profile=body["model"],
+        purpose=ext.get("purpose"),
+        data_class=ext.get("data_class"),
+        deadline_ms=ext.get("deadline_ms"),
+        correlation_id=ext.get("correlation_id"),
+    )
 
 
 def _refuse(validator: Any, value: object, where: str = "") -> None:
@@ -186,15 +233,21 @@ def parse_chat(body: dict[str, Any]) -> ChatRequest:
     if body.get("response_format", {}).get("type") == "json_schema":
         needs.add("structured_output")
     if body.get("stream"):
-        raise GatewayError("unsupported_field", "Streaming is not available yet.", field="stream")
-    ext = body.get("gateway", {})
+        needs.add("streaming")
     return ChatRequest(
-        profile=body["model"],
+        options=_options(body),
         forward={k: body[k] for k in _FORWARDED if k in body},
         max_output_tokens=body.get("max_completion_tokens"),
         needs=frozenset(needs),
-        purpose=ext.get("purpose"),
-        data_class=ext.get("data_class"),
-        deadline_ms=ext.get("deadline_ms"),
-        correlation_id=ext.get("correlation_id"),
+        stream=bool(body.get("stream")),
+    )
+
+
+def parse_embeddings(body: dict[str, Any]) -> EmbeddingRequest:
+    _refuse(_EMBEDDINGS, body)
+    given = body["input"]
+    return EmbeddingRequest(
+        options=_options(body),
+        inputs=[given] if isinstance(given, str) else given,
+        encoding=body.get("encoding_format", "float"),
     )
