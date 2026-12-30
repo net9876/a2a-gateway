@@ -70,3 +70,14 @@ class RegistryState(Base):
     generation: Mapped[int] = mapped_column(BigInteger, default=0)
     release: Mapped[int] = mapped_column(BigInteger, default=0)
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=utcnow)
+
+
+class Dispatch(Base):
+    """An ``Idempotency-Key`` that went to a provider once (MGW-023). Only a digest is kept."""
+
+    __tablename__ = "dispatch"
+
+    key: Mapped[str] = mapped_column(String(64), primary_key=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True), default=utcnow, index=True
+    )

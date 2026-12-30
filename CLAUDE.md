@@ -10,6 +10,7 @@ uv run pytest                      # offline: gateway + fixture agents over ASGI
 uv run ruff check . && uv run ruff format --check . && uv run pyright
 uv run a2agw validate              # registry manifests
 uv run modelgw validate --registry deploy/lab/model-registry   # model registry (ADR 0019)
+uv run modelgw serve --port 8090                                # the Model Gateway (docs/model-gateway.md)
 uv run modelgw db upgrade && uv run modelgw manifest apply      # its database (MODELGW_DATABASE_URL)
 uv run a2agw pin <alias>           # fetch a card, print its pin (owner approves changes)
 uv run a2agw serve                 # see README "Local demo" for the dev issuer settings

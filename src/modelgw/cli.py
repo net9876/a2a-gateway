@@ -47,6 +47,18 @@ def _drift(root: Path, accounts: list[str], allow_fixtures: bool) -> int:
     return 1 if differs else 0
 
 
+def _serve(host: str, port: int, settings: Settings) -> int:
+    import logging
+
+    import uvicorn
+
+    from modelgw.app import create_app
+
+    logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
+    uvicorn.run(create_app(settings), host=host, port=port)
+    return 0
+
+
 def _actor() -> str:
     try:
         return f"cli:{getpass.getuser()}"
@@ -104,6 +116,9 @@ async def _database(args: argparse.Namespace, settings: Settings) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="modelgw")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    srv = sub.add_parser("serve", help="run the service")
+    srv.add_argument("--host", default="127.0.0.1")
+    srv.add_argument("--port", type=int, default=8090)
     val = sub.add_parser("validate", help="validate registry manifests")
     val.add_argument("--today", type=date.fromisoformat, default=None, help="YYYY-MM-DD")
     dri = sub.add_parser("drift", help="compare the registry with Azure, using your az sign-in")
@@ -133,6 +148,8 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     settings = Settings()
     try:
+        if args.cmd == "serve":
+            return _serve(args.host, args.port, settings)
         if args.cmd not in ("validate", "drift"):
             return asyncio.run(_database(args, settings))
         root = args.registry or settings.registry_dir

@@ -18,6 +18,7 @@ from typing import Any, Literal, cast
 
 import jsonschema
 import yaml
+from jsonschema import exceptions as schema_errors
 
 from a2agw.dataplane.dlp import redact_json
 
@@ -403,11 +404,15 @@ def _check(source: str, doc: dict[str, Any], schema: dict[str, Any]) -> None:
     found = redact_json(doc, "")[1]  # first, so that no schema error quotes a secret
     if found.count:
         raise ManifestError(f"{source}: looks like a credential ({', '.join(found.rules)})")
-    try:
-        jsonschema.validate(doc, schema)
-    except jsonschema.ValidationError as e:
+    # Not jsonschema.validate: it checks the schema itself again for each document.
+    validator: Any = jsonschema.Draft202012Validator(schema)
+    e = cast(
+        jsonschema.ValidationError | None,
+        cast(Any, schema_errors).best_match(validator.iter_errors(doc)),
+    )
+    if e is not None:
         where = "/".join(str(p) for p in e.absolute_path) or "(root)"
-        raise ManifestError(f"{source}: {where}: {e.message}") from None
+        raise ManifestError(f"{source}: {where}: {e.message}")
     for path, text in _strings(doc, ""):
         if "://" in text and path not in ("/sources", "/evaluation/reference"):
             raise ManifestError(f"{source}: {path[1:]}: an address does not belong in a manifest")

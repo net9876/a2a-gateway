@@ -177,7 +177,13 @@ def test_cli(capsys: pytest.CaptureFixture[str]) -> None:
 
 
 # ADR 0018: two services in one repository. This list is the whole of what they share.
-SHARED = {"a2agw.audit.events", "a2agw.dataplane.dlp", "a2agw.store.db"}
+SHARED = {
+    "a2agw.audit.events",
+    "a2agw.dataplane.dlp",
+    "a2agw.identity.principal",
+    "a2agw.identity.tokens",
+    "a2agw.store.db",
+}
 
 
 def _imports(root: Path) -> set[str]:
