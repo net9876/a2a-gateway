@@ -58,7 +58,7 @@ An ID says which thing is meant. It never says who may have it.
 | ID | Made by | Lives | Names |
 | --- | --- | --- | --- |
 | Session | chat, random cookie | 8 hours or the user's token, if shorter | a signed-in browser |
-| Conversation | chat | with the session (designed: 24 hours) | one chat |
+| Conversation | chat | with the session, or 24 hours after the last message with saved state | one chat |
 | A2A `contextId` | agent | in the agent's memory | related tasks at one agent |
 | A2A `taskId` | agent | in the agent's memory | one piece of work at one agent |
 | Root grant | A2A Gateway database | minutes | one authorized business task |
@@ -103,7 +103,7 @@ sequenceDiagram
     A->>M: next step
 ```
 
-**Restart (designed, not built)**
+**Restart**
 
 ```mermaid
 sequenceDiagram
@@ -130,6 +130,25 @@ Off in the policy files here; `"compaction": {"enabled": true, ...}` turns it on
 4. The next requests have the summary instead of the old answers. The user's own messages stay beside it word for word; those with an ID, a number or a word from `pin_words` are chosen first.
 
 The check does not find a sentence whose meaning was turned around. That is why the user's words stay beside the summary, and why a summary cannot start a task: only what was really said counts there. `pin_words` are English here; another language needs its own.
+
+## Saved state
+
+Off without `AGENT_STATE_URL`. The code is `agents/agent_state` (the store) and `agents/chat_orchestrator/saved.py` (what is written).
+
+| Saved | Not saved |
+| --- | --- |
+| the user's messages as written | text and evidence from agents, unless `AGENT_STATE_ANSWERS=1` |
+| questions and notes of the chat itself | a summary, unless answers are saved: it may repeat them |
+| which messages are the goal, the limits and finished work | the content of an authorized task, in any setting |
+| references: agent, task ID, trace ID, task type and resource | grants and tokens, in any setting |
+
+- **Owner.** Every statement names the tenant and user of the sign-in. A chat ID alone finds nothing.
+- **Version.** Each write names the version it read. A chat continued elsewhere is a conflict, found before an agent is called. Repeating a write changes nothing.
+- **Expiry.** `AGENT_STATE_HOURS`, 24 by default, after the last message. Expired rows are deleted when anybody signs in, so without sign-ins they stay longer. `DELETE /api/chats/{id}` removes one at once; the page has no button for it yet.
+- **Set-up.** `python -m agent_state.migrate` creates the table. It has its own version table, so it can share a database, but a separate database with its own identity is better. `AGENT_STATE_ENTRA_AUTH=1` signs in with the app's identity.
+- **Rollback.** Unset `AGENT_STATE_URL`: chats are in memory again, and rows stay until they are deleted.
+
+The user's own messages are stored as typed. A card number or password in one is stored too, until it expires.
 
 ## Budget
 
@@ -176,7 +195,9 @@ So the gain is in correctness and access, not in cost: long chats need more inpu
 | An old message does not fit | short form, then left out, with a note to the model |
 | A summary fails or is not acceptable | the turn goes on without it |
 | The budget refuses or cannot be asked | `budget_exceeded`; no model call |
-| Database missing (designed) | no saving and no reading back; a running chat goes on in memory |
+| Database missing | no saving and no reading back; a running chat goes on in memory. Deleting fails with an error |
+| A chat was continued in another window | the later turn does not start; the page shows the latest state |
+| The app stopped during a turn | the chat says so; repeating is the user's choice, because the agent may have run |
 
 ## Long-term memory (designed)
 
