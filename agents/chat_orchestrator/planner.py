@@ -14,7 +14,7 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from agent_context import ContextOverflow, Item, build, load_policy
+from agent_context import ContextOverflow, Item, load_policy, model_call
 from openai import AsyncOpenAI, OpenAIError
 
 from chat_orchestrator.catalog import AgentOption
@@ -230,18 +230,19 @@ class Planner:
         known = _numbers("\n".join(s.text for s in conversation if s.facts))
         for _ in range(ATTEMPTS):
             try:
-                messages: Any = build(self._policy, items, tools).messages
+                with model_call(self._policy, items, tools) as request:
+                    messages: Any = request.messages
+                    response = await self._client.chat.completions.create(
+                        model=self._model,
+                        messages=messages,
+                        tools=tools,
+                        tool_choice="required",
+                        parallel_tool_calls=False,
+                        max_completion_tokens=self._policy.output_tokens,
+                    )
+                    request.answered(response)
             except ContextOverflow as exc:
                 raise PlannerError("context_overflow") from exc
-            try:
-                response = await self._client.chat.completions.create(
-                    model=self._model,
-                    messages=messages,
-                    tools=tools,
-                    tool_choice="required",
-                    parallel_tool_calls=False,
-                    max_completion_tokens=self._policy.output_tokens,
-                )
             except OpenAIError as exc:
                 raise PlannerError("model_unavailable") from exc
             reply = response.choices[0].message if response.choices else None

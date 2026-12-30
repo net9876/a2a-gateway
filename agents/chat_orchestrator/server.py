@@ -35,6 +35,7 @@ from typing import Any, cast
 from urllib.parse import urlsplit
 
 import httpx
+from agent_context import export
 from openai import AsyncOpenAI
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -389,7 +390,7 @@ def app_from_env(env: Mapping[str, str]) -> Starlette:
         timeout=30.0,
         max_retries=1,
     )
-    flush = tracing.configure()
+    flush = export.configure()
 
     async def on_stop() -> None:
         await http.aclose()

@@ -42,6 +42,7 @@ from a2a.types import (
     Role,
     TaskState,
 )
+from agent_context import export
 from openai import AsyncOpenAI
 from starlette.applications import Starlette
 from starlette.requests import Request
@@ -270,7 +271,12 @@ def main() -> None:
     for noisy in ("httpx", "httpx2", "openai", "mcp", "azure"):
         logging.getLogger(noisy).setLevel(logging.WARNING)
     url = args.url or f"http://127.0.0.1:{args.port}/"
-    uvicorn.run(app_from_env(url), host=args.host, port=args.port)
+    stop = export.configure()
+    try:
+        uvicorn.run(app_from_env(url), host=args.host, port=args.port)
+    finally:
+        if stop is not None:
+            stop()
 
 
 if __name__ == "__main__":

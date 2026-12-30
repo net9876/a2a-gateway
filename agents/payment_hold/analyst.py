@@ -15,8 +15,10 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from agent_context import ContextOverflow, ContextPolicy, Item, build, load_policy
+from agent_context import ContextOverflow, ContextPolicy, Item, load_policy, model_call
 from openai import AsyncOpenAI
+from opentelemetry import context as otel
+from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
 
 MAX_STEPS = 5
 
@@ -157,13 +159,18 @@ class Analyst:
         # The MCP client's task group wraps whatever is raised inside it in an ExceptionGroup,
         # so an answerable failure is carried out of the block and raised after it.
         failure: AnalystError | None = None
+        # The model calls join the caller's trace.
+        parent = TraceContextTextMapPropagator().extract(trace_headers or {}, otel.Context())
         async with self._connect(trace_headers or {}) as call:
+            token = otel.attach(parent)
             try:
                 return await self._loop(
                     _Investigation(payment_id, call, self._policy), payment_id, question
                 )
             except AnalystError as exc:
                 failure = exc
+            finally:
+                otel.detach(token)
         raise failure or AnalystError("The tool session ended early.")
 
     async def _loop(self, work: _Investigation, payment_id: str, question: str) -> Analysis:
@@ -177,16 +184,18 @@ class Analyst:
                 {"type": "function", "function": {"name": "get_payment"}} if step == 0 else "auto"
             )
             try:
-                context: Any = build(self._policy, items, TOOLS)
+                with model_call(self._policy, items, TOOLS) as model_request:
+                    messages: Any = model_request.messages
+                    response = await self._client.chat.completions.create(
+                        model=self._model,
+                        messages=messages,
+                        tools=TOOLS,
+                        tool_choice=tool_choice,
+                        max_completion_tokens=self._policy.output_tokens,
+                    )
+                    model_request.answered(response)
             except ContextOverflow:
                 raise AnalystError(TOO_LARGE) from None
-            response = await self._client.chat.completions.create(
-                model=self._model,
-                messages=context.messages,
-                tools=TOOLS,
-                tool_choice=tool_choice,
-                max_completion_tokens=self._policy.output_tokens,
-            )
             choice = response.choices[0].message
             calls = [c for c in choice.tool_calls or [] if c.type == "function"]
             if not calls:
