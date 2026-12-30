@@ -958,7 +958,7 @@ class Proposes:
     def __init__(self, resource: str = "PAY-1042") -> None:
         self.choice = Start(LEAD, "Review the hold on PAY-1042.", TASK, "payment", resource)
 
-    async def decide(self, *_: Any) -> Any:
+    async def decide(self, *_: Any, **__: Any) -> Any:
         return self.choice
 
 
@@ -1010,7 +1010,7 @@ async def test_an_authorized_result_never_reaches_the_model_again(w: World) -> N
     seen: list[str] = []
 
     class Watched(Proposes):
-        async def decide(self, *args: Any) -> Any:
+        async def decide(self, *args: Any, **_: Any) -> Any:
             seen.append(repr(args))
             return self.choice
 
