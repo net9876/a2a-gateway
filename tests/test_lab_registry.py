@@ -50,4 +50,5 @@ def test_lab_registry_is_valid_and_pinned() -> None:
         "lab-payment-lead",
         "lab-fraud-check",
         "lab-mcp-gateway",
+        "lab-model-gateway",
     }

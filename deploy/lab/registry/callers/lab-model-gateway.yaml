@@ -1,0 +1,6 @@
+# The Model Gateway as itself (managed identity, app role A2a.GrantStatus): it asks whether a task
+# grant is still valid, POST /v1/grants/status (ADR 0018). No agent lists it as a caller. Without
+# the environment variable, as long as it is not deployed, nobody can be this caller.
+name: lab-model-gateway
+description: Model Gateway asking about task grants.
+client_id_env: A2AGW_CALLER_LAB_MODEL_GATEWAY_CLIENT_ID
