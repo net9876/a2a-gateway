@@ -283,6 +283,17 @@ With A (PAY-1042 is shared with them) and B (it is not). Uses the paid model. St
 
 "Release PAY-1042." in A's chat was refused by the planner; no agent was called.
 
+**Azure result, 2026-12-30, after rollout steps 2 and 3:**
+
+| What | Result |
+| --- | --- |
+| Database | Passed. The job made the role and both tables (`database ready, role created`), and the workflow rolled out the chat after it |
+| 1 | Passed. Three agents and three tools ran under one trace ID; 5 min 15 s from zero. No "could not be saved" in the log |
+| Trace in Grafana | Looked at and accepted by the owner. The spans were not checked for content |
+| 4, 5, 7 (chats) | The owner reported the chat test as done. The logs up to 16:05 UTC show one question and no start of the chat after it stopped, so they do not confirm that a chat comes back after a stop |
+| 6, 7 (notes) | Not run: notes are off |
+| 8 | Logs passed: 586 lines without question, payment detail, e-mail address or token |
+
 ## Operations
 
 | What you see | Do |
