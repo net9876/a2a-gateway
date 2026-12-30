@@ -8,14 +8,15 @@ Date: 2026-12-30. Status: proposed (accepted when this pull request is merged). 
 
 ## Decision
 
-1. **Four kinds of manifest** in `model-registry/` (samples) and `deploy/lab/model-registry/` (the lab), each with a JSON schema:
+1. **Five kinds of manifest** in `model-registry/` (samples) and `deploy/lab/model-registry/` (the lab), each with a JSON schema:
 
    | Kind | Says | Example |
    | --- | --- | --- |
    | `models/` | family and exact version, provider, modalities, tools, structured output, reasoning, tokenizer, input and output limits, vector dimensions, provider's retirement date, sources | `gpt-4.1-mini@2025-04-14` |
    | `prices/` | micro-USD per million tokens: input, cached input, cache write, output, long-context tiers; source, date checked, valid until | `azure-gpt-4.1-mini-regional@1` |
    | `deployments/` | model, price, endpoint **reference**, region, where data is processed, allowed data classes and tasks, quota, state, evaluation and its expiry | `aoai-gpt41mini-regional` |
-   | `profiles/` | what an agent may ask for: ordered candidates, routing rules, limits, callers | `standard` |
+   | `profiles/` | what an agent may ask for: ordered candidates, routing mode, limits, callers | `standard` |
+   | `callers/` | an application: the variable with its client ID, whether it acts for users, the highest data class it handles | `lab-chat-user` |
 
 2. **An endpoint is a name.** The address behind it is configuration of the service (`MODELGW_ENDPOINTS`), so the repository holds no account names, and no manifest can point to a new host. A manifest with something that looks like a credential is refused.
 3. **Money is an integer:** micro-USD, rounded up per call. A price without a source, or past `valid_until`, is stale. A stale price makes its deployment ineligible wherever a budget must be enforced.
