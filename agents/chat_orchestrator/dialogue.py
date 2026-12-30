@@ -14,8 +14,9 @@ import time
 import uuid
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
+from agent_context import ContextPolicy, load_policy
 from opentelemetry.trace import Span
 
 from chat_orchestrator import tracing
@@ -58,6 +59,7 @@ FAILURES = {
     "auth_required": "The agent needs a sign-in that this chat does not support.",
     "model_unavailable": "The model that chooses an agent did not answer.",
     "no_valid_choice": "The model did not make a valid choice. Try to rephrase the request.",
+    "context_overflow": "This request is too long for the chat. Shorten it or start a new chat.",
     "approval_required": "This action needs an approval that this chat cannot give.",
     "task_not_allowed": "You may not start this task here.",
     "task_ended": "The authorization of this task has ended. Ask again to start a new one.",
@@ -101,6 +103,9 @@ class Message:
     evidence: tuple[dict[str, Any], ...] = ()
     task_id: str | None = None
     trace_id: str | None = None
+    authorized: str | None = None
+    """Set when the text comes from a task under a grant: which task on which resource. The user
+    sees the text; the model only gets this line (CTX-004)."""
 
     def view(self) -> dict[str, Any]:
         return {
@@ -124,6 +129,8 @@ class OpenTask:
     question: str = ""
     grant: str | None = field(default=None, repr=False)
     """The root grant of an authorized task. Stays on the server, with this conversation."""
+    subject: str | None = None
+    """With a grant: the task type and the resource, as the gateway authorized them."""
 
 
 @dataclass(slots=True)
@@ -185,6 +192,7 @@ class _Turn:
         self.sent = False
         self.alias = "none"
         self.outcome = "internal"
+        self.authorized: str | None = None
 
 
 class Orchestrator:
@@ -194,6 +202,7 @@ class Orchestrator:
         self._gateway = gateway
         self._planner = planner
         self._timing = timing or Timing()
+        self._policy = load_policy("chat")
 
     async def run(self, chat: Conversation) -> None:
         """Answer the last user message, or finish reading an unfinished task. Never raises,
@@ -206,6 +215,7 @@ class Orchestrator:
                 if chat.unfinished is not None:
                     turn.sent, turn.alias = True, chat.unfinished.alias
                     chat.stage = "waiting"
+                    turn.authorized = chat.unfinished.subject
                     await self._finish(chat, chat.unfinished, None, turn)
                 else:
                     await self._answer(chat, turn)
@@ -268,9 +278,12 @@ class Orchestrator:
     ) -> None:
         chat.stage, chat.agent = "choosing", None
         waiting = chat.waiting_for_user
-        question = OpenQuestion(waiting.alias, waiting.question) if waiting else None
+        question = None
+        if waiting:
+            text = AUTHORIZED_QUESTION if waiting.grant else waiting.question
+            question = OpenQuestion(waiting.alias, text)
         with tracing.step("choose"):
-            decision = await self._planner.decide(_history(chat), agents, question)
+            decision = await self._planner.decide(_history(chat, self._policy), agents, question)
         match decision:
             case Ask(question=text):
                 chat.asked_about.append(chat.messages[-1].text)
@@ -310,7 +323,8 @@ class Orchestrator:
             )
             self._say(chat, turn, "question", question)
             return
-        await self._delegate(chat, agent, choice.task, None, turn, grant)
+        subject = f"{choice.task_type} for {choice.resource_type} {choice.resource_id}"
+        await self._delegate(chat, agent, choice.task, None, turn, grant, subject)
 
     async def _delegate(
         self,
@@ -320,9 +334,11 @@ class Orchestrator:
         waiting: OpenTask | None,
         turn: _Turn,
         grant: str | None = None,
+        subject: str | None = None,
     ) -> None:
         chat.asked_about.clear()
-        grant = waiting.grant if waiting else grant
+        if waiting:
+            grant, subject = waiting.grant, waiting.subject
         chat.stage, chat.agent = "sending", {"alias": agent.alias, "name": agent.name}
         turn.alias = agent.alias
         with tracing.step("send", alias=agent.alias):
@@ -335,9 +351,17 @@ class Orchestrator:
             chat.contexts[agent.alias] = reply.context_id
         task = None
         if reply.task_id:
-            task = OpenTask(agent.alias, agent.name, reply.task_id, reply.context_id, grant=grant)
+            task = OpenTask(
+                agent.alias,
+                agent.name,
+                reply.task_id,
+                reply.context_id,
+                grant=grant,
+                subject=subject,
+            )
             chat.unfinished = task
         chat.stage = "waiting"
+        turn.authorized = subject
         await self._finish(chat, task, reply, turn)
 
     async def _send(
@@ -374,7 +398,13 @@ class Orchestrator:
         if reply.state == "INPUT_REQUIRED" and task is not None:
             question = reply.text or "The agent needs more information."
             chat.waiting_for_user = OpenTask(
-                task.alias, task.name, task.task_id, task.context_id, question, task.grant
+                task.alias,
+                task.name,
+                task.task_id,
+                task.context_id,
+                question,
+                task.grant,
+                task.subject,
             )
             self._say(chat, turn, "question", question, reply, task_id)
         elif reply.state == "COMPLETED":
@@ -432,16 +462,37 @@ class Orchestrator:
                 evidence=reply.evidence if reply else (),
                 task_id=task_id,
                 trace_id=turn.trace_id,
+                authorized=turn.authorized if reply else None,
             )
         )
         turn.outcome = kind
 
 
-def _history(chat: Conversation) -> list[Said]:
-    """The conversation for the model. Evidence is part of what was said: a follow-up may
-    refer to it."""
+AUTHORIZED_QUESTION = "The agent of the authorized task asked the user something."
+
+
+def _history(chat: Conversation, policy: ContextPolicy) -> list[Said]:
+    """The conversation for the model (CTX-002, CTX-004). Evidence is part of what was said: a
+    follow-up may refer to it. Of an authorized task only the fact that it ran is told: its
+    result was for the user, at that moment."""
     out: list[Said] = []
     for m in chat.messages:
-        data = "\n" + json.dumps(list(m.evidence), ensure_ascii=False) if m.evidence else ""
-        out.append(Said(m.role, m.text + data, facts=m.kind in ("request", "answer")))
+        if m.authorized is not None:
+            result = {"answer": "completed", "question": "asked the user something"}
+            text = f"[The authorized task {m.authorized}: {result.get(m.kind, 'not completed')}. "
+            out.append(Said(m.role, text + "Its content is not available here.]", facts=False))
+            continue
+        shown: list[dict[str, Any]] = []
+        for e in m.evidence:
+            data = e.get("data")
+            if isinstance(data, dict):
+                kept, _ = policy.select("evidence", cast(dict[str, Any], data))
+                if kept:
+                    shown.append(kept)
+        facts = json.dumps(shown, ensure_ascii=False) if shown else ""
+        short = None
+        if m.kind in ("answer", "failed"):
+            short = f"[An earlier answer, left out because of its size.] {facts}".strip()
+        text = f"{m.text}\n{facts}" if facts else m.text
+        out.append(Said(m.role, text, facts=m.kind in ("request", "answer"), short=short))
     return out

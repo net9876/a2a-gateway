@@ -15,12 +15,12 @@ from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
 from typing import Any
 
+from agent_context import ContextOverflow, ContextPolicy, Item, build, load_policy
 from openai import AsyncOpenAI
 
 MAX_STEPS = 5
-MAX_ANSWER_TOKENS = 600
-MAX_QUESTION_CHARS = 2000
 
+TOO_LARGE = "The request or a record is too large to analyse."
 NO_RECORD = "No record could be read for payment {}."
 
 INSTRUCTIONS = """\
@@ -100,9 +100,10 @@ TOOLS: list[Any] = [
 class _Investigation:
     """Runs the tool calls the model asks for, within the limits above."""
 
-    def __init__(self, payment_id: str, call: CallTool) -> None:
+    def __init__(self, payment_id: str, call: CallTool, policy: ContextPolicy) -> None:
         self._payment_id = payment_id
         self._call = call
+        self._policy = policy
         self.payment: dict[str, Any] | None = None
         self.policy: dict[str, Any] | None = None
 
@@ -118,8 +119,8 @@ class _Investigation:
             result = await self._call("get_payment", {"payment_id": self._payment_id})
             if result.data is None:
                 return {"error": "payment not found or not readable"}
-            self.payment = result.data
-            return result.data
+            self.payment = self._policy.select("get_payment", result.data)[0]
+            return self.payment
         if name == "get_hold_policy":
             reason = str(self.payment.get("reason", "")) if self.payment else ""
             if not reason or str(args.get("reason_code", "")).upper() != reason.upper():
@@ -127,8 +128,8 @@ class _Investigation:
             result = await self._call("get_hold_policy", {"reason_code": reason})
             if result.data is None:
                 return {"error": "no current policy for this reason code"}
-            self.policy = result.data
-            return result.data
+            self.policy = self._policy.select("get_hold_policy", result.data)[0]
+            return self.policy
         return {"error": "unknown tool"}
 
     def evidence(self) -> Evidence:
@@ -148,6 +149,7 @@ class Analyst:
         self._client = model_client
         self._model = model
         self._connect = connect_tools
+        self._policy = load_policy("payment-hold")
 
     async def analyse(
         self, payment_id: str, question: str, trace_headers: dict[str, str] | None = None
@@ -157,29 +159,33 @@ class Analyst:
         failure: AnalystError | None = None
         async with self._connect(trace_headers or {}) as call:
             try:
-                return await self._loop(_Investigation(payment_id, call), payment_id, question)
+                return await self._loop(
+                    _Investigation(payment_id, call, self._policy), payment_id, question
+                )
             except AnalystError as exc:
                 failure = exc
         raise failure or AnalystError("The tool session ended early.")
 
     async def _loop(self, work: _Investigation, payment_id: str, question: str) -> Analysis:
-        messages: list[Any] = [
-            {"role": "system", "content": INSTRUCTIONS},
-            {
-                "role": "user",
-                "content": f"Payment: {payment_id}\nRequest: {question[:MAX_QUESTION_CHARS]}",
-            },
+        request = {"role": "user", "content": f"Payment: {payment_id}\nRequest: {question}"}
+        items = [
+            Item("rules", ({"role": "system", "content": INSTRUCTIONS},), required=True),
+            Item("request", (request,), required=True),
         ]
         for step in range(MAX_STEPS):
             tool_choice: Any = (
                 {"type": "function", "function": {"name": "get_payment"}} if step == 0 else "auto"
             )
+            try:
+                context: Any = build(self._policy, items, TOOLS)
+            except ContextOverflow:
+                raise AnalystError(TOO_LARGE) from None
             response = await self._client.chat.completions.create(
                 model=self._model,
-                messages=messages,
+                messages=context.messages,
                 tools=TOOLS,
                 tool_choice=tool_choice,
-                max_completion_tokens=MAX_ANSWER_TOKENS,
+                max_completion_tokens=self._policy.output_tokens,
             )
             choice = response.choices[0].message
             calls = [c for c in choice.tool_calls or [] if c.type == "function"]
@@ -189,7 +195,7 @@ class Analyst:
                 if not choice.content:
                     raise AnalystError("The model returned no answer.")
                 return Analysis(text=choice.content.strip(), evidence=work.evidence())
-            messages.append(
+            step_messages: list[dict[str, Any]] = [
                 {
                     "role": "assistant",
                     "content": choice.content,
@@ -205,12 +211,13 @@ class Analyst:
                         for c in calls
                     ],
                 }
-            )
+            ]
             for c in calls:
                 result = await work.run(c.function.name, c.function.arguments)
-                messages.append(
+                step_messages.append(
                     {"role": "tool", "tool_call_id": c.id, "content": json.dumps(result)}
                 )
+            items.append(Item("tool_results", tuple(step_messages), required=True))
             if work.payment is None:
                 # Nothing to explain; do not spend another model call on it.
                 raise AnalystError(NO_RECORD.format(payment_id))

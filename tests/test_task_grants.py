@@ -1002,3 +1002,24 @@ async def test_chat_asks_back_instead_of_guessing(w: World) -> None:
     orchestrator, chat = chat_for(w, Proposes("PAY-1030"))
     assert (await say(orchestrator, chat, QUESTION)).kind == "question"
     assert len(w.tool_calls) == 3
+
+
+@pytest.mark.req("CTX-004")
+async def test_an_authorized_result_never_reaches_the_model_again(w: World) -> None:
+    await w.app.state.card_checker.run_once()
+    seen: list[str] = []
+
+    class Watched(Proposes):
+        async def decide(self, *args: Any) -> Any:
+            seen.append(repr(args))
+            return self.choice
+
+    orchestrator, chat = chat_for(w, Watched())
+    answer = await say(orchestrator, chat, QUESTION)
+    page = json.dumps(answer.view())
+    for secret in ("BEN_VERIFICATION", "MB-BEN-001", "Fraud check:"):
+        assert secret in page  # the user sees it
+    await say(orchestrator, chat, QUESTION)
+    for secret in ("BEN_VERIFICATION", "MB-BEN-001", "Fraud check:", "eyJ"):
+        assert secret not in seen[1]
+    assert f"The authorized task {TASK} for payment PAY-1042: completed." in seen[1]

@@ -12,6 +12,7 @@ RUN apt-get update && apt-get -y upgrade && rm -rf /var/lib/apt/lists/*
 RUN useradd --uid 10001 --create-home agent
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
+COPY agents/agent_context /app/agent_context
 COPY agents/payment_hold /app/payment_hold
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 OTEL_INSTRUMENTATION_A2A_SDK_ENABLED=false
 USER 10001

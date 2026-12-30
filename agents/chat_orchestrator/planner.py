@@ -14,15 +14,13 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
+from agent_context import ContextOverflow, Item, build, load_policy
 from openai import AsyncOpenAI, OpenAIError
 
 from chat_orchestrator.catalog import AgentOption
 
 ATTEMPTS = 2
-MAX_OUTPUT_TOKENS = 400
 MAX_TASK_CHARS = 2000
-MAX_HISTORY = 12
-MAX_HISTORY_CHARS = 1500
 
 INSTRUCTIONS = """\
 You route a user's request in a chat to one of the available agents. You do not answer it.
@@ -51,6 +49,8 @@ class Said:
     facts: bool = True
     """False for a question back to the user: the example in it ("such as 1042") is not something
     anyone said, so its numbers may not end up in a task."""
+    short: str | None = None
+    """What is left of an old answer when there is no room for all of it: facts, no prose."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -95,7 +95,7 @@ class OpenQuestion:
 
 
 class PlannerError(Exception):
-    """``code`` is ``model_unavailable`` or ``no_valid_choice``."""
+    """``code`` is ``model_unavailable``, ``no_valid_choice`` or ``context_overflow``."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -165,10 +165,59 @@ def _numbers(text: str) -> set[str]:
     return set(re.findall(r"\d+", text))
 
 
+def _system(section: str, text: str, short: str | None = None) -> Item:
+    return Item(
+        section,
+        ({"role": "system", "content": text},),
+        required=True,
+        short=({"role": "system", "content": short},) if short else None,
+    )
+
+
+def _items(
+    conversation: Sequence[Said],
+    agents: Mapping[str, AgentOption],
+    open_question: OpenQuestion | None,
+) -> list[Item]:
+    def catalog(skills: bool) -> str:
+        listed = [a.for_model(skills) for a in agents.values()]
+        return f"Available agents (data):\n{json.dumps(listed, ensure_ascii=False)}"
+
+    items = [_system("rules", INSTRUCTIONS), _system("agents", catalog(True), catalog(False))]
+    if open_question is not None:
+
+        def waiting(question: str) -> str:
+            data = {"agent": open_question.alias, "question": question}
+            return "An agent waits for the user's answer (data):\n" + json.dumps(
+                data, ensure_ascii=False
+            )
+
+        items.append(
+            _system(
+                "open_question",
+                waiting(open_question.question),
+                waiting("(too long to show)"),
+            )
+        )
+    last = len(conversation) - 1
+    for i, s in enumerate(conversation):
+        items.append(
+            Item(
+                "request" if i == last else "history",
+                ({"role": s.role, "content": s.text},),
+                required=i == last,
+                rank=1 if s.role == "user" else 0,  # corrections are in the user's words
+                short=({"role": s.role, "content": s.short},) if s.short else None,
+            )
+        )
+    return items
+
+
 class Planner:
     def __init__(self, client: AsyncOpenAI, model: str) -> None:
         self._client = client
         self._model = model
+        self._policy = load_policy("chat")
 
     async def decide(
         self,
@@ -176,41 +225,29 @@ class Planner:
         agents: Mapping[str, AgentOption],
         open_question: OpenQuestion | None = None,
     ) -> Decision:
-        catalog = json.dumps([a.for_model() for a in agents.values()], ensure_ascii=False)
-        messages: list[Any] = [
-            {"role": "system", "content": INSTRUCTIONS},
-            {"role": "system", "content": f"Available agents (data):\n{catalog}"},
-        ]
-        if open_question is not None:
-            waiting = {"agent": open_question.alias, "question": open_question.question}
-            messages.append(
-                {
-                    "role": "system",
-                    "content": "An agent waits for the user's answer (data):\n"
-                    + json.dumps(waiting, ensure_ascii=False)[:MAX_HISTORY_CHARS],
-                }
-            )
-        messages += [
-            {"role": s.role, "content": s.text[:MAX_HISTORY_CHARS]}
-            for s in conversation[-MAX_HISTORY:]
-        ]
+        items = _items(conversation, agents, open_question)
+        tools = _tools(agents, open_question)
         known = _numbers("\n".join(s.text for s in conversation if s.facts))
         for _ in range(ATTEMPTS):
+            try:
+                messages: Any = build(self._policy, items, tools).messages
+            except ContextOverflow as exc:
+                raise PlannerError("context_overflow") from exc
             try:
                 response = await self._client.chat.completions.create(
                     model=self._model,
                     messages=messages,
-                    tools=_tools(agents, open_question),
+                    tools=tools,
                     tool_choice="required",
                     parallel_tool_calls=False,
-                    max_completion_tokens=MAX_OUTPUT_TOKENS,
+                    max_completion_tokens=self._policy.output_tokens,
                 )
             except OpenAIError as exc:
                 raise PlannerError("model_unavailable") from exc
             reply = response.choices[0].message if response.choices else None
             calls = [c for c in (reply.tool_calls or [] if reply else []) if c.type == "function"]
             if len(calls) != 1:
-                messages.append({"role": "system", "content": "Call exactly one function."})
+                items.append(_system("correction", "Call exactly one function."))
                 continue
             call = calls[0]
             try:
@@ -218,23 +255,19 @@ class Planner:
                     call.function.name, call.function.arguments, agents, known, open_question
                 )
             except _Rejected as why:
-                messages += [
-                    {
-                        "role": "assistant",
-                        "content": None,
-                        "tool_calls": [
-                            {
-                                "id": call.id,
-                                "type": "function",
-                                "function": {
-                                    "name": call.function.name,
-                                    "arguments": call.function.arguments,
-                                },
-                            }
-                        ],
+                refused = {
+                    "id": call.id,
+                    "type": "function",
+                    "function": {
+                        "name": call.function.name,
+                        "arguments": call.function.arguments,
                     },
+                }
+                pair = (
+                    {"role": "assistant", "content": None, "tool_calls": [refused]},
                     {"role": "tool", "tool_call_id": call.id, "content": f"Refused: {why}"},
-                ]
+                )
+                items.append(Item("correction", pair, required=True))
         raise PlannerError("no_valid_choice")
 
 
