@@ -1,7 +1,7 @@
 {
   "schema": "context-policy/1",
   "name": "chat",
-  "version": 1,
+  "version": 2,
   "window_tokens": 24000,
   "output_tokens": 400,
   "sections": {
@@ -10,7 +10,7 @@
     "agents": 8000,
     "open_question": 1500,
     "request": 6500,
-    "history": 12000,
+    "history": 6000,
     "correction": 3000
   },
   "fields": {

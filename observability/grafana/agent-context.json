@@ -1,0 +1,340 @@
+{
+  "uid": "a2agw-context",
+  "title": "Agent context and model use",
+  "description": "Sizes and counts of model requests (docs/context.md). No content, no IDs.",
+  "tags": [
+    "a2agw"
+  ],
+  "timezone": "browser",
+  "schemaVersion": 39,
+  "version": 1,
+  "refresh": "1m",
+  "time": {
+    "from": "now-6h",
+    "to": "now"
+  },
+  "templating": {
+    "list": [
+      {
+        "name": "datasource",
+        "label": "Metrics",
+        "type": "datasource",
+        "query": "prometheus",
+        "current": {},
+        "hide": 0
+      },
+      {
+        "name": "policy",
+        "label": "Policy",
+        "type": "query",
+        "datasource": {
+          "type": "prometheus",
+          "uid": "${datasource}"
+        },
+        "query": {
+          "query": "label_values(agent_context_utilization_ratio_count, policy)",
+          "refId": "policy"
+        },
+        "definition": "label_values(agent_context_utilization_ratio_count, policy)",
+        "includeAll": true,
+        "multi": true,
+        "allValue": ".*",
+        "refresh": 2,
+        "current": {
+          "selected": true,
+          "text": "All",
+          "value": "$__all"
+        },
+        "hide": 0
+      },
+      {
+        "name": "input_price",
+        "label": "USD per 1M input tokens",
+        "type": "textbox",
+        "query": "0.40",
+        "current": {
+          "text": "0.40",
+          "value": "0.40"
+        },
+        "hide": 0
+      },
+      {
+        "name": "output_price",
+        "label": "USD per 1M output tokens",
+        "type": "textbox",
+        "query": "1.60",
+        "current": {
+          "text": "1.60",
+          "value": "1.60"
+        },
+        "hide": 0
+      }
+    ]
+  },
+  "panels": [
+    {
+      "id": 1,
+      "title": "Context size by section (p95, estimated tokens)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, policy, section) (rate(agent_context_section_size_bucket{policy=~\"$policy\"}[$__rate_interval])))",
+          "legendFormat": "{{policy}} {{section}}"
+        }
+      ]
+    },
+    {
+      "id": 2,
+      "title": "Share of the limit used (p95)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 0
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "percentunit",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, policy) (rate(agent_context_utilization_ratio_bucket{policy=~\"$policy\"}[$__rate_interval])))",
+          "legendFormat": "{{policy}}"
+        }
+      ]
+    },
+    {
+      "id": 3,
+      "title": "Items shortened or left out",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "ops",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (policy, result) (rate(agent_context_items_total{policy=~\"$policy\"}[$__rate_interval]))",
+          "legendFormat": "{{policy}} {{result}}"
+        }
+      ]
+    },
+    {
+      "id": 4,
+      "title": "Requests refused: too large",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 8
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (policy, section) (increase(agent_context_overflows_total{policy=~\"$policy\"}[$__rate_interval]))",
+          "legendFormat": "{{policy}} {{section}}"
+        }
+      ]
+    },
+    {
+      "id": 5,
+      "title": "Build time (p95)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, policy) (rate(agent_context_build_duration_seconds_bucket{policy=~\"$policy\"}[$__rate_interval])))",
+          "legendFormat": "{{policy}}"
+        }
+      ]
+    },
+    {
+      "id": 6,
+      "title": "Model call time (p95)",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 16
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "s",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "histogram_quantile(0.95, sum by (le, policy, outcome) (rate(agent_model_call_duration_seconds_bucket{policy=~\"$policy\"}[$__rate_interval])))",
+          "legendFormat": "{{policy}} {{outcome}}"
+        }
+      ]
+    },
+    {
+      "id": 7,
+      "title": "Tokens reported by the provider",
+      "type": "timeseries",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 0,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "short",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum by (policy, type) (rate(agent_model_token_usage_sum{policy=~\"$policy\"}[$__rate_interval]))",
+          "legendFormat": "{{policy}} {{type}}"
+        }
+      ]
+    },
+    {
+      "id": 8,
+      "title": "Model cost in the time range (USD)",
+      "type": "stat",
+      "datasource": {
+        "type": "prometheus",
+        "uid": "${datasource}"
+      },
+      "gridPos": {
+        "h": 8,
+        "w": 12,
+        "x": 12,
+        "y": 24
+      },
+      "fieldConfig": {
+        "defaults": {
+          "unit": "currencyUSD",
+          "min": 0
+        },
+        "overrides": []
+      },
+      "targets": [
+        {
+          "refId": "A",
+          "datasource": {
+            "type": "prometheus",
+            "uid": "${datasource}"
+          },
+          "expr": "sum(increase(agent_model_token_usage_sum{policy=~\"$policy\", type=\"input\"}[$__range])) * $input_price / 1e6 + sum(increase(agent_model_token_usage_sum{policy=~\"$policy\", type=\"output\"}[$__range])) * $output_price / 1e6",
+          "legendFormat": "cost"
+        }
+      ]
+    }
+  ]
+}

@@ -2,7 +2,7 @@
 
 What a model gets to see, who decides it, and what is kept. Decision: [ADR 0017](adr/0017-context-for-agents.md) (proposed). This page marks what is only designed.
 
-Built: the library `agents/agent_context`, its use in the chat and the payment-hold agent, and the policy files in `agents/agent_context/policies/`. Designed only: everything marked so below, the measurements and the budget adapter.
+Built: the library `agents/agent_context`, its use in the chat and the payment-hold agent, and the policy files in `agents/agent_context/policies/`. Designed only: everything marked so below, and the connection to a shared budget.
 
 ## A policy file
 
@@ -119,6 +119,34 @@ sequenceDiagram
 ```
 
 **Revocation.** Between two steps of a task, the next agent call and the next tool call are refused ([multi-hop](multi-hop.md)). In the chat there is nothing to withdraw from the model: a result of an authorized task was never among the items.
+
+## Measurements
+
+Both agents call the model inside `model_call` (`agents/agent_context/calls.py`). It writes one span, `context.model_call`, in the trace of the turn, and these metrics. Labels are only names from the policy file and fixed words; no content, no IDs.
+
+| Metric | Labels |
+| --- | --- |
+| `agent.context.section.size` (estimated tokens) | `policy`, `section` |
+| `agent.context.utilization` | `policy` |
+| `agent.context.build.duration`, `agent.model.call.duration` | `policy`; the second also `outcome` |
+| `agent.context.items` | `policy`, `result` (`shortened`, `omitted`) |
+| `agent.context.overflows` | `policy`, `section` |
+| `agent.model.token.usage` (from the provider) | `policy`, `type` (`input`, `output`) |
+
+Export is on when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The dashboard is `observability/grafana/agent-context.json`; cost is tokens times a price typed into it. It has not been opened with live data yet, so the Prometheus names in it are the expected translation.
+
+`uv run python scripts/compare_context.py` runs the agents' code from before ADR 0017 and today's on the same fixtures with a stand-in model. Estimated tokens, 2026-12-29:
+
+| Fixture | Before | After | What changed |
+| --- | --- | --- | --- |
+| First question | 1333 | 1333 | nothing |
+| Follow-up after an authorized review | 1383 | 1425 | the review's result no longer reaches the model |
+| Evidence with an extra field | 1419 | 1398 | the extra field no longer does |
+| 41 messages, correction in the first | 5711 | 7118 | the correction is kept; before, it was lost |
+| Long request with a limit at its end | 2071 | 3042 | the limit is kept; before, it was cut off |
+| Payment-hold agent, both tools | 2876 | 2831 | the extra field no longer reaches the model |
+
+So the gain is in correctness and access, not in cost: long chats need more input than before. The estimate is about twice the real number for English. Whether a real model answers better was not measured; that needs paid calls.
 
 ## Failures
 

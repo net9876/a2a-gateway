@@ -296,5 +296,7 @@ async def test_a_policy_that_is_too_large_is_not_cut() -> None:
 def test_the_library_stands_alone() -> None:
     for source in (ROOT / "agents" / "agent_context").glob("*.py"):
         text = source.read_text(encoding="utf-8")
-        for name in ("import httpx", "import time", "openai", "from a2agw", "import a2agw"):
+        for name in ("import httpx", "openai", "from a2agw", "import a2agw"):
             assert name not in text, source.name
+        if source.name in ("builder.py", "policy.py"):  # the same input gives the same request
+            assert "import time" not in text and "opentelemetry" not in text, source.name

@@ -25,6 +25,7 @@ uv run python scripts/e2e_user_identity.py --mcp-gateway ../mcp-gateway   # user
 uv run python scripts/e2e_multi_hop.py --mcp-gateway ../mcp-gateway   # one task across three agents (docs/multi-hop.md)
 uv run a2agw grants show|revoke <id>   # one task's grant tree
 uv run python scripts/load_test.py   # gateway overhead, about a minute (docs/load-test.md)
+uv run python scripts/compare_context.py   # model requests before and after the Context Builder, no cost (docs/context.md)
 A2AGW_TEST_INTEROP=js,go uv run pytest tests/interop   # other SDKs; set-up in test_interop.py
 A2AGW_TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest tests/test_store.py tests/test_registry_db.py tests/test_agent_cards.py tests/test_task_grants.py   # SQL tests on PostgreSQL
 ```
