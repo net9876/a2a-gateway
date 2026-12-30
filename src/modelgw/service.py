@@ -15,17 +15,22 @@ from datetime import UTC, date, datetime
 from typing import Any, NoReturn, cast
 
 import anyio
+import anyio.to_thread
 
 from a2agw.identity.principal import Principal
 from a2agw.identity.tokens import AuthError, EntraTokenVerifier
+from modelgw import grants
 from modelgw.audit import Attempt, ModelEvent, Sink
+from modelgw.budget import BudgetRefused, Ledger, Reservation
 from modelgw.contract import ChatRequest, Options, parse_chat, parse_embeddings, parse_json
 from modelgw.errors import GatewayError
+from modelgw.grants import Grant, GrantCheck
 from modelgw.limits import TEMPORARY, Limits
 from modelgw.providers.base import Adapter, Answer, Piece, ProviderError, Usage, Vectors
 from modelgw.registry.manifests import Caller, Deployment, Kind, ModelRegistry, Profile
-from modelgw.routing import Need, higher, select, usable_profile
+from modelgw.routing import Need, higher, room, select, usable_profile
 from modelgw.state import Decision, State, dispatch_key, owner_of
+from modelgw.tokens import PER_MESSAGE, Count, in_bytes
 from modelgw.verify import problem
 
 log = logging.getLogger(__name__)
@@ -33,7 +38,7 @@ log = logging.getLogger(__name__)
 ReadBody = Callable[[], Awaitable[bytes]]
 Emit = Callable[[dict[str, Any]], Awaitable[None]]
 
-GRANT_HEADERS = ("a2a-gateway-grant", "a2a-gateway-delegation")
+LEDGER_SECONDS = 5.0
 _KEY = re.compile(r"[\x21-\x7e]{8,200}")
 _TRACE = re.compile(r"[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}")
 
@@ -45,6 +50,10 @@ class _Asked:
     key: str
     owner: str
     body: dict[str, Any]
+    grant: str | None
+    """The value the caller sent. Asked about again for every attempt, never logged."""
+    scopes: tuple[str, ...]
+    principal: Principal
 
 
 class _Retryable(GatewayError):
@@ -149,6 +158,9 @@ class ModelService:
         endpoints: Mapping[str, str],
         audit: Sink,
         limits: Limits | None = None,
+        grant_check: GrantCheck | None = None,
+        ledger: Ledger | None = None,
+        counters: Mapping[str, Count] | None = None,
         today: Callable[[], date] = _today,
     ) -> None:
         self.state = state
@@ -157,6 +169,9 @@ class ModelService:
         self._endpoints = endpoints
         self._audit = audit
         self._limits = limits or Limits()
+        self._grants = grant_check
+        self._ledger = ledger
+        self._counters = counters or {}
         self._today = today
 
     # --- who asks --------------------------------------------------------------------------
@@ -229,7 +244,7 @@ class ModelService:
             registry = self._registry()
             caller = self._caller(registry, principal)
             with self._limits.slot(caller):
-                asked = await self._admit(headers, read, principal, registry, caller)
+                asked = await self._admit(headers, read, principal, registry, caller, event)
                 return await handle(asked, tracked, event)
         except GatewayError as exc:
             event.reason = exc.reason
@@ -256,15 +271,21 @@ class ModelService:
         principal: Principal,
         registry: ModelRegistry,
         caller: Caller,
+        event: ModelEvent,
     ) -> _Asked:
         """What does not depend on the kind of request."""
-        if any(h in headers for h in GRANT_HEADERS):
-            # Never ignored: a revoked grant would look like a valid one (MGW-005).
+        sent = [headers[h] for h in grants.HEADERS if h in headers]
+        if len(sent) > 1:
             raise GatewayError(
-                "gateway_unavailable",
-                "Grants cannot be checked yet.",
-                reason="grant_check_not_connected",
+                "invalid_request", "Send one grant, not two.", field="A2A-Gateway-Grant"
             )
+        scopes = [f"caller:{caller.id}"]
+        if principal.user_id is not None:
+            scopes.append(f"user:{principal.tenant_id}/{principal.user_id}")
+        if sent:
+            found = await self._grant(sent[0], caller, principal)
+            event.grant, event.root_id, event.task = found.id, found.root_id, found.task
+            scopes.append(f"task:{found.root_id}")
         key = headers.get("idempotency-key", "")
         if not _KEY.fullmatch(key):
             raise GatewayError(
@@ -278,7 +299,21 @@ class ModelService:
             dispatch_key(principal.key, key),
             owner_of(principal.key),
             parse_json(await read()),
+            sent[0] if sent else None,
+            tuple(scopes),
+            principal,
         )
+
+    async def _grant(self, value: str, caller: Caller, principal: Principal) -> Grant:
+        """Valid now, and given to this caller for this user: a grant is no bearer token."""
+        if self._grants is None:  # never ignored: a revoked grant would look like a valid one
+            raise grants.unavailable("grant_check_not_connected")
+        found = await self._grants.status(value)
+        if caller.holder is None or found.holder != caller.holder:
+            raise grants.refused("grant_not_held")
+        if (found.user_id, found.tenant_id) != (principal.user_id, principal.tenant_id):
+            raise grants.refused("grant_other_user")
+        return found
 
     async def _chat(self, asked: _Asked, emit: Emit, event: ModelEvent) -> dict[str, Any] | None:
         request = parse_chat(asked.body)
@@ -293,9 +328,11 @@ class ModelService:
             )
         limit = self._output_limit(profile, request)
         need = self._need(asked, request.options, request.needs, event)
-        # Four characters per token: good enough to compare prices and to respect a quota.
+        # What the provider reads is a little shorter than this text, so the count is not too low.
         text = json.dumps(request.forward, ensure_ascii=False)
-        need = replace(need, input_tokens=len(text) // 4, output_tokens=limit)
+        marks = PER_MESSAGE * len(request.forward["messages"])
+        counted = await self._count(asked.registry, profile, [text], marks)
+        need = replace(need, input_tokens=counted[0], output_tokens=limit)
         job = _Job(asked, profile, need, request.forward, self._seconds(profile, request.options))
         before = await self._stepping_up(job, request.escalate_from, event)
         render = _Render(request.options, job, event)
@@ -311,7 +348,7 @@ class ModelService:
             return answer
 
         async def ready() -> None:
-            await self._once(asked, profile, before)
+            await self._once(asked, before)
 
         if request.stream:
             await self._attempts(job, stream, ready, event)
@@ -366,7 +403,8 @@ class ModelService:
         event.inputs = len(request.inputs)
         profile = self._profile(asked, request.options, "embedding", event)
         need = self._need(asked, request.options, frozenset(), event)
-        need = replace(need, input_tokens=sum(map(len, request.inputs)) // 4)
+        total, longest = await self._count(asked.registry, profile, request.inputs)
+        need = replace(need, input_tokens=total, longest=longest)
         job = _Job(asked, profile, need, {}, self._seconds(profile, request.options))
 
         async def call(a: Adapter, d: Deployment, address: str, attempt: Attempt) -> Vectors:
@@ -381,7 +419,7 @@ class ModelService:
             return made
 
         async def ready() -> None:
-            await self._once(asked, profile, None)
+            await self._once(asked, None)
 
         made = await self._attempts(job, call, ready, event)
         event.decision, event.reason = "allow", profile.mode
@@ -393,6 +431,21 @@ class ModelService:
         tokens = made.input_tokens or 0
         out["usage"] = {"prompt_tokens": tokens, "total_tokens": tokens}
         return out
+
+    async def _count(
+        self, registry: ModelRegistry, profile: Profile, texts: list[str], extra: int = 0
+    ) -> tuple[dict[str, int], dict[str, int]]:
+        """All texts together and the longest one, for each tokenizer of the profile (MGW-026)."""
+        names = {registry.deployments[c].model.tokenizer for c in profile.candidates}
+
+        def work() -> tuple[dict[str, int], dict[str, int]]:
+            sizes = {n: [self._counters.get(n, in_bytes)(x) for x in texts] for n in names}
+            return (
+                {n: sum(v) + extra for n, v in sizes.items()},
+                {n: max(v) for n, v in sizes.items()},
+            )
+
+        return await anyio.to_thread.run_sync(work)  # a long text would hold up everybody
 
     # --- attempts (MGW-020 to MGW-022) -----------------------------------------------------
 
@@ -419,13 +472,13 @@ class ModelService:
             if why == "first":
                 registry = job.asked.registry
                 deployment = self._choose(registry, profile, job.need, event, job.body)
-                await ready()
             else:
+                if job.asked.grant is not None:  # the end of the task ends the request as well
+                    await self._grant(job.asked.grant, job.asked.caller, job.asked.principal)
                 found = self._next(job, event, why)
                 if found is None:
                     break
                 deployment, why = found
-                job.reasons.append("escalated_schema" if why == "step_up" else why)
             attempt = Attempt(
                 why,
                 deployment.id,
@@ -433,6 +486,26 @@ class ModelService:
                 deployment.price.id,
                 deployment.price.version,
             )
+            reservation = Reservation(
+                f"{event.decision_id}:{len(event.attempts) + 1}",
+                job.asked.scopes,
+                job.need.most(deployment),
+            )
+            held = False
+            try:
+                held = await self._reserve(reservation, profile, attempt)
+                if why == "first":
+                    await ready()
+            except BaseException as exc:
+                if held:
+                    await self._account(reservation, attempt, nothing_sent=True)
+                if why == "first" or not isinstance(exc, GatewayError):
+                    raise
+                error = error or exc
+                event.detail = (event.detail or {}) | {f"no_{why}": [exc.reason]}
+                break
+            if why != "first":
+                job.reasons.append("escalated_schema" if why == "step_up" else why)
             event.attempts.append(attempt)
             event.show(attempt)
             try:
@@ -456,14 +529,82 @@ class ModelService:
                 why = "step_up"
                 job.need = replace(job.need, min_tier=deployment.model.tier + 1)
             finally:
+                if held:
+                    await self._account(reservation, attempt)
                 event.show(attempt)
-            job.need = replace(job.need, tried=job.need.tried | {deployment.id})
+            if attempt.billed == "no":
+                spent = 0
+            else:  # an unknown cost counts in full
+                known = attempt.cost_micro_usd
+                spent = reservation.micro_usd if known is None else known
+            job.need = replace(
+                job.need,
+                tried=job.need.tried | {deployment.id},
+                spent=job.need.spent + spent,
+            )
         if kept is not None:  # better than nothing, and the answer says what is wrong with it
             value, attempt, job.check = kept
             event.show(attempt)
             return value
         assert error is not None
         raise error
+
+    async def _reserve(self, r: Reservation, profile: Profile, attempt: Attempt) -> bool:
+        """Whether something is reserved. A required budget that cannot be asked stops the call
+        (MGW-005); with ``measure`` the ledger only takes notes."""
+        if self._ledger is None:
+            if profile.budget_required:
+                raise GatewayError(
+                    "gateway_unavailable",
+                    "This profile needs a budget, and no ledger is connected.",
+                    reason="ledger_not_connected",
+                )
+            return False
+        attempt.reserved_micro_usd = r.micro_usd
+        try:
+            with anyio.fail_after(LEDGER_SECONDS):
+                await self._ledger.reserve(r)
+            return True
+        except BudgetRefused as exc:
+            if not profile.budget_required:
+                attempt.ledger = "over_budget"
+                return False
+            raise GatewayError(
+                "budget_exceeded",
+                "The budget is used up.",
+                scope=exc.scope,
+                reason=f"budget_{exc.scope}",
+            ) from None
+        except Exception:
+            log.exception("the ledger cannot be asked")
+            if not profile.budget_required:
+                attempt.ledger = "failed"
+                return False
+            # It may have been reserved although no answer came.
+            await self._account(r, attempt, nothing_sent=True)
+            raise GatewayError(
+                "gateway_unavailable", "Try again later.", reason="ledger_unavailable"
+            ) from None
+
+    async def _account(
+        self, r: Reservation, attempt: Attempt, *, nothing_sent: bool = False
+    ) -> None:
+        """Once per reservation, also when the caller has gone. If it fails, the reservation
+        stays: money counts as spent rather than as free."""
+        assert self._ledger is not None
+        with anyio.CancelScope(shield=True):
+            try:
+                with anyio.fail_after(LEDGER_SECONDS):
+                    if nothing_sent or attempt.billed == "no":
+                        await self._ledger.release(r.id)
+                        attempt.ledger = "released"
+                    else:
+                        cost = attempt.cost_micro_usd if attempt.billed == "yes" else None
+                        await self._ledger.settle(r.id, cost)
+                        attempt.ledger = "settled" if cost is not None else "unknown"
+            except Exception:
+                log.exception("reservation %s was not closed", r.id)
+                attempt.ledger = "failed"
 
     def _next(self, job: _Job, event: ModelEvent, why: str) -> tuple[Deployment, str] | None:
         """The registry of this moment decides, not the one the request began with."""
@@ -501,7 +642,7 @@ class ModelService:
             seconds = min(seconds, job.profile.attempt_seconds)
         adapter = self._adapters[deployment.model.provider]
         address = self._endpoints[deployment.endpoint]
-        use = self._limits.begin(deployment, job.need.input_tokens + job.need.output_tokens)
+        use = self._limits.begin(deployment, job.need.tokens(deployment) + job.need.output_tokens)
         try:
             with anyio.fail_after(seconds):
                 value = await call(adapter, deployment, address, attempt)
@@ -624,7 +765,7 @@ class ModelService:
         def connection(d: Deployment) -> str | None:
             if (problem := self._connection(d, body)) is not None:
                 return problem
-            busy = self._limits.refusal(d, need.input_tokens + need.output_tokens)
+            busy = self._limits.refusal(d, need.tokens(d) + need.output_tokens)
             if busy is not None:
                 waits[d.id] = busy[1]
             return busy[0] if busy else None
@@ -645,6 +786,13 @@ class ModelService:
                 reason="quota" if quota else "circuit_open",
                 retry_after=min(waits[name] for name in soon),
             )
+        short = [registry.deployments[n] for n, why in refused.items() if why == ("context",)]
+        if short:
+            raise GatewayError(
+                "context_overflow",
+                "The request is too long for the model.",
+                limit_tokens=max(room(d, need.output_tokens) for d in short),
+            )
         raise GatewayError(
             "no_eligible_deployment",
             "No approved model may answer this request.",
@@ -660,14 +808,8 @@ class ModelService:
                 "gateway_unavailable", "Try again later.", reason="state_unavailable"
             ) from None
 
-    async def _once(self, asked: _Asked, profile: Profile, before: Decision | None) -> None:
+    async def _once(self, asked: _Asked, before: Decision | None) -> None:
         """The last checks before something is sent."""
-        if profile.budget_required:
-            raise GatewayError(
-                "gateway_unavailable",
-                "This profile needs a budget, and no ledger is connected.",
-                reason="ledger_not_connected",
-            )
         if not await self._asking(self.state.first_use(asked.key)):
             raise GatewayError(
                 "already_dispatched",
@@ -734,14 +876,13 @@ class ModelService:
                 "object": "model",
                 "kind": profile.kind,
                 "version": profile.version,
-                "available": bool(usable) and not profile.budget_required,
+                "available": bool(usable)
+                and (self._ledger is not None or not profile.budget_required),
             }
             if usable:
                 models = [d.model for d in usable.values()]
                 output = profile.max_output_tokens or 0
-                entry["max_input_tokens"] = min(
-                    min(x.max_input_tokens, x.context_tokens - output) for x in models
-                )
+                entry["max_input_tokens"] = min(room(d, output) for d in usable.values())
                 entry["capabilities"] = sorted(
                     c for c in models[0].capabilities if all(c in x.capabilities for x in models)
                 )

@@ -570,6 +570,31 @@ class TaskGrants:
             await self._spend(session, registry, policy, root, row, tool, body)
             return view
 
+    async def status(self, body: dict[str, Any]) -> dict[str, Any]:
+        """For the Model Gateway: is this grant valid now, and whose is it? Takes both kinds of
+        value an agent holds. Counts nothing and allows nothing by itself (ADR 0018)."""
+        value = _text(body, "grant", 16_000)
+        if self._signer is None:
+            raise GrantError("grants_unavailable", 503, reason="not_configured")
+        claims = self._signer.verify(value, typ=GRANT_JWT_TYPE, audience=self._signer.issuer)
+        if claims is None:
+            return await self.tool_call({"grant": value})
+        async with self._db() as session:
+            row = await session.get(m.TaskGrant, str(claims["jti"]))
+            root = await session.get(m.TaskRoot, row.root_id) if row is not None else None
+            if row is None or root is None or row.kind == "mcp":
+                raise GrantError("grant_invalid", reason="unknown")
+            policy = self._alive(root, row)
+            return {
+                "root_id": root.id,
+                "holder": row.holder,
+                "user_id": root.user_id,
+                "tenant_id": root.tenant_id,
+                "origin": root.origin,
+                "depth": len(row.path),
+                **self._held(root, row, policy).audit(),
+            }
+
     @staticmethod
     async def _spend(
         session: AsyncSession,

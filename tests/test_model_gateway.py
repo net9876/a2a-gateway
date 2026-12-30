@@ -110,7 +110,12 @@ async def make(keys: Keys, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> A
         return "service-token"
 
     def build(
-        edit: Callable[[Any], None] | None = None, bedrock: Any = None, **settings: Any
+        edit: Callable[[Any], None] | None = None,
+        bedrock: Any = None,
+        grant_check: Any = None,
+        ledger: Any = None,
+        counters: Any = None,
+        **settings: Any,
     ) -> Gateway:
         docs = copy.deepcopy(read_documents(SAMPLES))
         if edit:
@@ -145,6 +150,9 @@ async def make(keys: Keys, tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> A
             jwks=jwks,
             adapters=adapters,
             audit=events.append,
+            grant_check=grant_check,
+            ledger=ledger,
+            counters=counters,
         )
         http = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://mgw.test")
         clients.extend([upstream, http])

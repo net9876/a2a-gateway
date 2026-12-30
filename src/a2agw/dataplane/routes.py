@@ -63,6 +63,7 @@ _STRIPPED_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"}
 
 SUSPENDED = "a2agw.suspended"
 GRANTS_ROLE = "A2a.Grants"
+GRANT_STATUS_ROLE = "A2a.GrantStatus"
 """App role of the MCP gateway: it may ask whether a tool call is covered (ADR 0016)."""
 MAX_CONTROL_BYTES = 64 * 1024
 
@@ -455,7 +456,34 @@ class Gateway:
     async def authorize_tool(self, request: Request) -> Response:
         """``POST /v1/grants/authorize``: the MCP gateway asks before every tool call. Only it may
         ask, as itself. The answer is about this moment and must not be cached."""
-        read = await self._control(request, "grant.tool")
+        return await self._ask_grant(
+            request,
+            "grant.tool",
+            GRANTS_ROLE,
+            self.task_grants.tool_call,
+            ("root_id", "grant", "task", "policy_version", "resource"),
+        )
+
+    async def grant_status(self, request: Request) -> Response:
+        """``POST /v1/grants/status``: the Model Gateway asks before every model call (ADR 0018).
+        Its role opens nothing else. It is told whose grant it is, to compare with its caller."""
+        return await self._ask_grant(
+            request,
+            "grant.status",
+            GRANT_STATUS_ROLE,
+            self.task_grants.status,
+            ("root_id", "grant", "task", "holder", "user_id", "tenant_id"),
+        )
+
+    async def _ask_grant(
+        self,
+        request: Request,
+        name: str,
+        role: str,
+        ask: Callable[[dict[str, Any]], Awaitable[dict[str, Any]]],
+        shown: tuple[str, ...],
+    ) -> Response:
+        read = await self._control(request, name)
         if isinstance(read, Response):
             return read
         principal, request_id, body = read
@@ -464,14 +492,14 @@ class Gateway:
                 principal.kind != "agent"
                 or principal.caller is None
                 or principal.caller in self.catalog.registry.suspended.callers
-                or GRANTS_ROLE not in principal.roles
+                or role not in principal.roles
             ):
                 raise GrantError("forbidden", reason="role")
-            view = await self.task_grants.tool_call(body)
+            view = await ask(body)
         except GrantError as e:
-            return self._grant_denied(e, principal, request_id, event="grant.tool")
+            return self._grant_denied(e, principal, request_id, event=name)
         event = AuditEvent(
-            event="grant.tool",
+            event=name,
             decision="allow",
             policy_id="a2agw.task_grant",
             request_id=request_id,
@@ -482,12 +510,12 @@ class Gateway:
             resource=view["resource"],
             grant=view["grant"],
             holder=view["holder"],
-            tool=body.get("tool"),
+            tool=body.get("tool") if name == "grant.tool" else None,
         ).with_principal(principal)
         event.user_id, event.tenant_id = view["user_id"], view["tenant_id"]
         self.audit(event)
         return JSONResponse(
-            {k: view[k] for k in ("root_id", "grant", "task", "policy_version", "resource")},
+            {k: view[k] for k in shown},
             headers={"Cache-Control": "no-store"},
         )
 
@@ -771,6 +799,7 @@ class Gateway:
             Route("/v1/task-requests", self.start_task, methods=["POST"]),
             Route("/v1/task-requests/{id}", self.end_task, methods=["DELETE"]),
             Route("/v1/grants/authorize", self.authorize_tool, methods=["POST"]),
+            Route("/v1/grants/status", self.grant_status, methods=["POST"]),
             Route("/agents", self.list_agents, methods=["GET"]),
             Route("/agents/{alias}" + AGENT_CARD_WELL_KNOWN_PATH, self.card, methods=["GET"]),
             Route("/agents/{alias}", self.rpc, methods=["POST"]),

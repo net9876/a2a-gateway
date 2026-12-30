@@ -26,8 +26,10 @@ from a2agw.identity.tokens import (
 from a2agw.store.db import transaction
 from modelgw.admin import admin_routes
 from modelgw.audit import Sink, log_sink
+from modelgw.budget import Ledger
 from modelgw.config import Settings
 from modelgw.errors import GatewayError
+from modelgw.grants import A2AGateway, GrantCheck
 from modelgw.limits import Limits
 from modelgw.providers.azure_openai import AzureOpenAI, entra_token
 from modelgw.providers.base import Adapter
@@ -36,6 +38,7 @@ from modelgw.service import Emit, ModelService, ReadBody
 from modelgw.state import MemoryState, SqlState, State
 from modelgw.store import db
 from modelgw.store import registry as store
+from modelgw.tokens import Count, load
 
 log = logging.getLogger(__name__)
 
@@ -168,6 +171,9 @@ def create_app(
     jwks: JwksFetcher | None = None,
     adapters: Mapping[str, Adapter] | None = None,
     audit: Sink = log_sink,
+    grant_check: GrantCheck | None = None,
+    ledger: Ledger | None = None,
+    counters: Mapping[str, Count] | None = None,
 ) -> Starlette:
     settings = settings or Settings()
     engine = db.engine_for(settings) if settings.database_url else None
@@ -189,12 +195,22 @@ def create_app(
         client = httpx.AsyncClient(timeout=httpx.Timeout(None, connect=5.0), trust_env=False)
         token = entra_token(settings.azure_scope, settings.azure_client_id)
         adapters = {"azure-openai": AzureOpenAI(client, token)}
+    grants_client: httpx.AsyncClient | None = None
+    if grant_check is None and settings.grants_url:
+        if not settings.grants_scope:
+            raise ValueError("MODELGW_GRANTS_URL needs MODELGW_GRANTS_SCOPE")
+        grants_client = httpx.AsyncClient(trust_env=False)
+        token = entra_token(settings.grants_scope, settings.azure_client_id)
+        grant_check = A2AGateway(grants_client, settings.grants_url, token)
     service = ModelService(
         state=state,
         verifier=build_verifier(settings, lambda: state.registry, jwks),
         adapters=adapters,
         endpoints=settings.endpoints,
         audit=audit,
+        grant_check=grant_check,
+        ledger=ledger,
+        counters=load(settings.tokenizer_dir) if counters is None else counters,
         limits=Limits(failures=settings.circuit_failures, open_seconds=settings.circuit_seconds),
     )
 
@@ -252,8 +268,9 @@ def create_app(
                 tasks.start_soon(sql.run, settings.registry_refresh_seconds)
             yield
             tasks.cancel_scope.cancel()
-        if client is not None:
-            await client.aclose()
+        for c in (client, grants_client):
+            if c is not None:
+                await c.aclose()
         if engine is not None:
             await engine.dispose()
 

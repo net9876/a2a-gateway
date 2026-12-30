@@ -6,8 +6,8 @@ The first one left is used.
 
 from __future__ import annotations
 
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Callable, Mapping
+from dataclasses import dataclass, field
 from datetime import date
 
 from modelgw.registry.eligibility import price_is_stale, refusals
@@ -26,11 +26,32 @@ class Need:
     data_class: DataClass
     purpose: str
     capabilities: frozenset[str] = frozenset()
-    input_tokens: int = 0
-    """An estimate, for ranking by cost and for quotas."""
+    input_tokens: Mapping[str, int] = field(default_factory=dict[str, int])
+    """By the name of the tokenizer."""
+    longest: Mapping[str, int] = field(default_factory=dict[str, int])
+    """The longest single text of an embeddings request, which must fit by itself."""
     output_tokens: int = 0
+    spent: int = 0
+    """Micro-USD of the attempts before."""
     min_tier: int = 0
     tried: frozenset[str] = frozenset()
+
+    def tokens(self, d: Deployment) -> int:
+        return self.input_tokens.get(d.model.tokenizer, 0)
+
+    def fits(self, d: Deployment) -> bool:
+        if self.longest:
+            return self.longest[d.model.tokenizer] <= d.model.max_input_tokens
+        return self.tokens(d) <= room(d, self.output_tokens)
+
+    def most(self, d: Deployment) -> int:
+        """The most a call can cost: what is reserved for it."""
+        return d.price.most(self.tokens(d), self.output_tokens)
+
+
+def room(d: Deployment, output_tokens: int) -> int:
+    """The longest request that leaves space for the answer."""
+    return min(d.model.max_input_tokens, d.model.context_tokens - output_tokens)
 
 
 def higher(a: DataClass, b: DataClass | None) -> DataClass:
@@ -73,6 +94,10 @@ def select(
             score = d.evaluation.score if d.evaluation else None
             if score is None or score < profile.min_score:
                 why.append("quality")
+        if not need.fits(d):
+            why.append("context")
+        if need.spent + need.most(d) > profile.max_cost:
+            why.append("cost_limit")
         if profile.budget_required and price_is_stale(d, today):
             why.append("price_stale")
         if (problem := connection(d)) is not None:
@@ -82,5 +107,5 @@ def select(
         else:
             eligible.append(d)
     if profile.mode == "rules":  # stable: the profile's order decides between equals
-        eligible.sort(key=lambda d: d.price.most(need.input_tokens, need.output_tokens))
+        eligible.sort(key=need.most)
     return eligible, refused
