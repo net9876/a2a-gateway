@@ -102,8 +102,19 @@ async def upgrade(engine: AsyncEngine, revision: str = "head") -> None:
         await connection.run_sync(run)
 
 
-def _aware(value: datetime) -> datetime:
+def aware(value: datetime) -> datetime:
     return value if value.tzinfo else value.replace(tzinfo=UTC)  # SQLite forgets the zone
+
+
+@asynccontextmanager
+async def transaction(engine: AsyncEngine) -> AsyncIterator[AsyncConnection]:
+    try:
+        async with engine.begin() as connection:
+            yield connection
+    except IntegrityError:
+        raise Conflict from None
+    except (DBAPIError, SQLAlchemyError, OSError, TimeoutError) as exc:
+        raise Unavailable(type(exc).__name__) from None
 
 
 class ConversationStore:
@@ -117,16 +128,6 @@ class ConversationStore:
         self._retention = retention
         self._clock = clock
 
-    @asynccontextmanager
-    async def _transaction(self) -> AsyncIterator[AsyncConnection]:
-        try:
-            async with self._engine.begin() as connection:
-                yield connection
-        except IntegrityError:
-            raise Conflict from None
-        except (DBAPIError, SQLAlchemyError, OSError, TimeoutError) as exc:
-            raise Unavailable(type(exc).__name__) from None
-
     @staticmethod
     def _mine(owner: Owner) -> sa.ColumnElement[bool]:
         c = conversations.c
@@ -135,7 +136,7 @@ class ConversationStore:
     async def load(self, owner: Owner, limit: int) -> list[Saved]:
         """The newest ones, oldest first. Expired rows of all owners are deleted on the way."""
         c, now = conversations.c, self._clock()
-        async with self._transaction() as db:
+        async with transaction(self._engine) as db:
             await db.execute(sa.delete(conversations).where(c.expires_at <= now))
             rows = await db.execute(
                 sa.select(c.id, c.version, c.state)
@@ -147,13 +148,13 @@ class ConversationStore:
 
     async def get(self, owner: Owner, id: str) -> Saved | None:
         c = conversations.c
-        async with self._transaction() as db:
+        async with transaction(self._engine) as db:
             row = (
                 await db.execute(
                     sa.select(c.version, c.state, c.expires_at).where(self._mine(owner), c.id == id)
                 )
             ).one_or_none()
-        if row is None or _aware(row.expires_at) <= self._clock():
+        if row is None or aware(row.expires_at) <= self._clock():
             return None
         return Saved(id, row.version, row.state)
 
@@ -177,7 +178,7 @@ class ConversationStore:
             "updated_at": now,
             "expires_at": now + self._retention,
         }
-        async with self._transaction() as db:
+        async with transaction(self._engine) as db:
             row = (
                 await db.execute(
                     sa.select(c.version, c.last_write).where(self._mine(owner), c.id == id)
@@ -203,7 +204,7 @@ class ConversationStore:
             return row.version + 1
 
     async def delete(self, owner: Owner, id: str) -> None:
-        async with self._transaction() as db:
+        async with transaction(self._engine) as db:
             await db.execute(
                 sa.delete(conversations).where(self._mine(owner), conversations.c.id == id)
             )

@@ -12,6 +12,11 @@ const ERRORS = {
   server_busy: "The chat is busy. Try again in a moment.",
   too_many_turns: "You have reached the hourly message limit.",
   too_many_chats: "Too many chats are working. Wait for one to finish.",
+  invalid_note: "The note is empty or too long.",
+  note_not_allowed: "A note cannot have numbers, IDs, payments, approvals or passwords.",
+  too_many_notes: "You have reached the number of notes. Delete one first.",
+  notes_unavailable: "Notes cannot be reached. Nothing was changed.",
+  not_deleted: "The chat could not be deleted. Try again.",
   chat_full: "This chat is full. Start a new one.",
 };
 let current = null;
@@ -25,8 +30,8 @@ function element(tag, className, text) {
   return e;
 }
 
-async function api(path, body) {
-  const options = body === undefined ? {} : {
+async function api(path, body, method) {
+  const options = method ? { method } : body === undefined ? {} : {
     method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
   };
   const response = await fetch(path, options);
@@ -45,7 +50,9 @@ async function api(path, body) {
 
 function welcome(text) {
   clearTimeout(timer);
-  $("app").hidden = $("new").hidden = $("logout").hidden = true;
+  $("app").hidden = $("new").hidden = $("logout").hidden = $("delete").hidden = $("notes-open").hidden = true;
+  $("notes").close();
+  $("notes-list").replaceChildren();
   $("user").textContent = "";
   if (text) $("welcome-text").textContent = text;
   $("welcome").hidden = false;
@@ -165,7 +172,8 @@ async function start() {
     return;
   }
   $("user").textContent = me.name;
-  $("app").hidden = $("new").hidden = $("logout").hidden = false;
+  $("app").hidden = $("new").hidden = $("logout").hidden = $("delete").hidden = false;
+  $("notes-open").hidden = !me.notes;
   const { chats } = await api("/api/chats");
   await open(chats.length ? chats[0].id : (await api("/api/chats", {})).id);
 }
@@ -198,6 +206,53 @@ $("new").onclick = async () => {
   } catch (error) {
     if (error.message !== "signed out") $("status").textContent = error.message;
   }
+};
+$("delete").onclick = async () => {
+  if (!confirm("Delete this chat? This cannot be undone.")) return;
+  try {
+    await api(`/api/chats/${current}`, undefined, "DELETE");
+    const { chats } = await api("/api/chats");
+    await open(chats.length ? chats[0].id : (await api("/api/chats", {})).id);
+  } catch (error) {
+    if (error.message !== "signed out") $("status").textContent = error.message;
+  }
+};
+
+async function notes(call) {
+  try {
+    const found = (await call()).notes;
+    $("notes-status").textContent = found.length ? "" : "No notes yet.";
+    $("notes-list").replaceChildren(...found.map((n) => {
+      const item = element("li", "", n.text);
+      const until = new Date(n.expires).toLocaleDateString();
+      const kind = n.sensitivity === "private" ? "Private. " : "";
+      item.append(element("div", "reference", `${kind}Kept until ${until}`));
+      const button = element("button", "", "Delete");
+      button.type = "button";
+      button.setAttribute("aria-label", `Delete note: ${n.text}`);
+      button.onclick = () => notes(() => api(`/api/notes/${n.id}`, undefined, "DELETE"));
+      item.append(button);
+      return item;
+    }));
+    return true;
+  } catch (error) {
+    if (error.message !== "signed out") $("notes-status").textContent = error.message;
+    return false;
+  }
+}
+$("notes-open").onclick = () => {
+  $("notes").showModal();
+  notes(() => api("/api/notes"));
+};
+$("notes-close").onclick = () => $("notes").close();
+$("notes-form").onsubmit = async (event) => {
+  event.preventDefault();
+  const body = {
+    id: crypto.randomUUID().replaceAll("-", ""),
+    text: $("note").value.trim(),
+    sensitivity: $("note-private").checked ? "private" : "normal",
+  };
+  if (await notes(() => api("/api/notes", body))) $("notes-form").reset();
 };
 $("logout").onclick = async () => {
   await api("/logout", {}).catch(() => {});

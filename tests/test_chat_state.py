@@ -55,7 +55,7 @@ async def engine(tmp_path: Path) -> AsyncIterator[AsyncEngine]:
     url = os.environ.get("A2AGW_TEST_DATABASE_URL") or f"sqlite+aiosqlite:///{tmp_path / 's.db'}"
     made = make_engine(url, {})
     async with made.begin() as db:
-        for table in ("agent_conversations", "agent_state_version"):
+        for table in ("agent_conversations", "agent_notes", "agent_state_version"):
             await db.execute(sa.text(f"DROP TABLE IF EXISTS {table}"))
     await upgrade(made)
     yield made
@@ -183,8 +183,8 @@ Start = Callable[..., Fake]
 def start(fake: Start, engine: AsyncEngine) -> Start:  # noqa: F811
     """A chat process on the same database; calling it again is a restart."""
 
-    def make(user: str = "alice", store: Any = None) -> Fake:
-        keeping = Keeping(store or ConversationStore(engine, DAY), "t1")
+    def make(user: str = "alice", store: Any = None, notes: Any = None) -> Fake:
+        keeping = Keeping(store or ConversationStore(engine, DAY), "t1", notes=notes)
         f = fake(keeping=keeping)
         f.rig.chat._sign_in = SignInAs(user)  # pyright: ignore[reportPrivateUsage]
         f.rig.model.choose = by_description("on hold", "Why?")

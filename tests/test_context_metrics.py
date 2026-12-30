@@ -76,7 +76,7 @@ async def test_a_call_is_measured_without_content(measured: Measured) -> None:
             SimpleNamespace(usage=SimpleNamespace(prompt_tokens=900, completion_tokens=40))
         )
     attributes = measured.span().attributes
-    assert attributes["context.policy"] == "chat@2" and attributes["context.omitted"] == 1
+    assert attributes["context.policy"] == "chat@3" and attributes["context.omitted"] == 1
     assert (attributes["model.tokens.input"], attributes["model.tokens.output"]) == (900, 40)
     points = measured.points()
     sections = {p.attributes["section"] for p in points["agent.context.section.size"]}

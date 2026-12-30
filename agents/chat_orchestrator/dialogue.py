@@ -166,6 +166,8 @@ class Conversation:
     asked_about: list[str] = field(default_factory=list[str])
     """The user's earlier messages that belong to the request a question was asked about."""
     memo: Memo = field(default_factory=Memo)
+    notes: tuple[str, ...] = field(default=(), repr=False)
+    """Long-term notes of the user for the running turn. Not part of the saved chat."""
     version: int = 0
     """Of the saved state; 0 is not saved."""
     unsure: str = ""
@@ -296,7 +298,12 @@ class Orchestrator:
             question = OpenQuestion(waiting.alias, text)
         with tracing.step("choose"):
             decision = await self._planner.decide(
-                _history(chat, self._policy), agents, question, memo=chat.memo, task=chat.id
+                _history(chat, self._policy),
+                agents,
+                question,
+                memo=chat.memo,
+                task=chat.id,
+                notes=chat.notes,
             )
         match decision:
             case Ask(question=text):

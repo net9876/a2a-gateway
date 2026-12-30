@@ -14,6 +14,7 @@ Environment:
                        Unset: chats live in memory only
   AGENT_STATE_ENTRA_AUTH=1   sign in to it with AZURE_CLIENT_ID
   AGENT_STATE_HOURS    how long a chat is kept after its last message (default 24)
+  AGENT_STATE_NOTES=1  long-term notes of the user, kept apart from chats
   AGENT_STATE_ANSWERS=1      also save answers of agents, except those of authorized tasks
 
 On localhost only:
@@ -42,7 +43,15 @@ from urllib.parse import urlsplit
 
 import httpx
 from agent_context import export, load_policy
-from agent_state import Conflict, ConversationStore, Owner, Unavailable, make_engine
+from agent_state import (
+    Conflict,
+    ConversationStore,
+    Full,
+    NoteStore,
+    Owner,
+    Unavailable,
+    make_engine,
+)
 from openai import AsyncOpenAI
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -53,6 +62,7 @@ from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from chat_orchestrator import dialogue, saved, tracing
+from chat_orchestrator import notes as note_rules
 from chat_orchestrator.dialogue import Conversation, Orchestrator
 from chat_orchestrator.gateway import USER_TOKEN, GatewayClient, TokenProvider, user_token
 from chat_orchestrator.planner import Planner
@@ -123,6 +133,7 @@ class Keeping:
     store: ConversationStore
     tenant: str
     save_answers: bool = False
+    notes: NoteStore | None = None
 
 
 class Chat:
@@ -137,6 +148,7 @@ class Chat:
     ) -> None:
         self._keeping = keeping
         self._policy = load_policy("chat")
+        self._note_policy = note_rules.load()
         self._orchestrator = orchestrator
         self._sign_in = sign_in
         self._url = public_url.rstrip("/")
@@ -225,7 +237,8 @@ class Chat:
         return endpoint
 
     async def me(self, request: Request, session: Session) -> Response:
-        return JSONResponse({"name": session.user.name})
+        has_notes = self._keeping is not None and self._keeping.notes is not None
+        return JSONResponse({"name": session.user.name, "notes": has_notes})
 
     async def chats(self, request: Request, session: Session) -> Response:
         items = [{"id": c.id, "title": c.title} for c in reversed(session.chats.values())]
@@ -307,6 +320,7 @@ class Chat:
         # Saved before the turn too: if the chat was continued elsewhere, no agent is called.
         if not await self._save(chat, session, before_turn=True):
             return
+        chat.notes = await self._notes_for_model(session)
         try:
             await self._orchestrator.run(chat)
         finally:
@@ -381,6 +395,59 @@ class Chat:
         chat.stage = None
         return False
 
+    # ---- long-term notes -------------------------------------------------------------------
+
+    async def _notes_for_model(self, session: Session) -> tuple[str, ...]:
+        """Read again for every turn, so a deleted or expired note is not used any more."""
+        if self._keeping is None or self._keeping.notes is None:
+            return ()
+        try:
+            found = await self._keeping.notes.list(self._owner(session))
+        except Unavailable as exc:
+            log.error("notes could not be read: %s", exc)
+            return ()
+        return tuple(n.text for n in found if n.sensitivity in self._note_policy.to_model)
+
+    async def notes(self, request: Request, session: Session) -> Response:
+        """The user's own form is the only way in: no model and no chat message writes a note."""
+        if self._keeping is None or self._keeping.notes is None:
+            return _error(404, "not_found")
+        store, owner = self._keeping.notes, self._owner(session)
+        try:
+            if request.method == "DELETE":
+                await store.delete(owner, request.path_params["id"])
+            elif request.method == "POST":
+                body = await _json(request)
+                id, text, kind = body.get("id"), body.get("text"), body.get("sensitivity")
+                if not isinstance(id, str) or not _MESSAGE_ID.match(id):
+                    return _error(400, "invalid_note")
+                if not isinstance(text, str) or not isinstance(kind, str):
+                    return _error(400, "invalid_note")
+                if code := self._note_policy.refusal(text.strip(), kind):
+                    return _error(400, code)
+                await store.add(owner, id, text.strip(), source="user", sensitivity=kind)
+            found = await store.list(owner)
+        except Full:
+            return _error(409, "too_many_notes")
+        except (Conflict, Unavailable) as exc:
+            log.error("notes: %s", type(exc).__name__)
+            return _error(503, "notes_unavailable")
+        return JSONResponse(
+            {
+                "notes": [
+                    {
+                        "id": n.id,
+                        "text": n.text,
+                        "source": n.source,
+                        "sensitivity": n.sensitivity,
+                        "created": n.created.isoformat(),
+                        "expires": n.expires.isoformat(),
+                    }
+                    for n in found
+                ]
+            }
+        )
+
     # ---- app -----------------------------------------------------------------------------
 
     async def healthz(self, request: Request) -> Response:
@@ -418,6 +485,8 @@ class Chat:
                 Route("/api/chats/{id}", s(self.delete), methods=["DELETE"]),
                 Route("/api/chats/{id}/messages", s(self.send), methods=["POST"]),
                 Route("/api/chats/{id}/retry", s(self.retry), methods=["POST"]),
+                Route("/api/notes", s(self.notes), methods=["GET", "POST"]),
+                Route("/api/notes/{id}", s(self.notes), methods=["DELETE"]),
                 Mount("/static", StaticFiles(directory=STATIC)),
             ],
             middleware=[Middleware(SecurityHeaders)],
@@ -509,10 +578,14 @@ def app_from_env(env: Mapping[str, str]) -> Starlette:
         hours = float(env.get("AGENT_STATE_HOURS") or 24)
         if hours <= 0:
             raise ValueError("AGENT_STATE_HOURS must be positive")
+        rules = note_rules.load()
         keeping = Keeping(
             ConversationStore(engine, timedelta(hours=hours)),
             env.get("SIGN_IN_TENANT_ID") or "local",
             env.get("AGENT_STATE_ANSWERS") == "1",
+            NoteStore(engine, rules.retention, rules.max_notes)
+            if env.get("AGENT_STATE_NOTES") == "1"
+            else None,
         )
 
     async def on_stop() -> None:
