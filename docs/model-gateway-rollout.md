@@ -50,18 +50,18 @@ Later, not part of this: `budget: required` (needs the shared ledger), `mode: ca
 
 ## Examples
 
-A new model for some agents, by pull request (`deploy/lab/model-registry/profiles/standard.yaml`):
+A second model for the agents, by pull request (`deploy/lab/model-registry/profiles/standard.yaml`):
 
 ```yaml
 id: standard
 version: 2                                  # each change is a new version
 mode: static
 candidates: [lab-gpt-4.1-mini, lab-gpt-5-nano]   # the second one only if the first cannot answer
-callers: [lab-payment-hold]                 # canary: one caller; the others keep a profile of their own
+callers: [lab-chat-user, lab-payment-hold, lab-payment-hold-user]
 limits: {max_attempts: 2, deadline_seconds: 30, max_cost_micro_usd: 50000, max_output_tokens: 2000}
 ```
 
-The deployment has to be `approved` with a valid evaluation, or the gateway does not use it.
+The deployment has to be `approved` with a valid evaluation, or the gateway does not use it. To try a model with one agent first, add a profile with only that caller and give the agent its name (`MODEL_PROFILE`, in `model_gateway.tf`).
 
 Kill switch, in a running replica:
 
