@@ -33,6 +33,7 @@ import e2e_user_identity as one_hop
 import httpx
 from cryptography.hazmat.primitives.asymmetric.ed25519 import Ed25519PrivateKey
 from cryptography.hazmat.primitives.serialization import Encoding, NoEncryption, PrivateFormat
+from e2e_context import database_in, managed_context
 from e2e_user_identity import (
     A2A_APP,
     A2A_AUD,
@@ -173,10 +174,13 @@ class EntraWithApps(Entra):
 
 class ChatModel(BaseHTTPRequestHandler):
     """The planner's model. It always proposes the same task, whatever the user asked: the
-    gateway must hold on its own."""
+    gateway must hold on its own. A request without tools is one for a summary."""
+
+    requests: ClassVar[list[dict[str, Any]]] = []
 
     def do_POST(self) -> None:
-        self.rfile.read(int(self.headers["content-length"]))
+        body = json.loads(self.rfile.read(int(self.headers["content-length"])))
+        self.requests.append(body)
         args = {
             "alias": LEAD,
             "task_type": "explain-payment-hold",
@@ -189,6 +193,8 @@ class ChatModel(BaseHTTPRequestHandler):
             "content": None,
             "tool_calls": [{"id": "c", "type": "function", "function": call}],
         }
+        if not body.get("tools"):
+            message = {"role": "assistant", "content": "The user asked about PAY-1042."}
         choice = {"index": 0, "message": message, "finish_reason": "tool_calls"}
         head = {"id": "x", "object": "chat.completion", "created": 0, "model": "m"}
         data = json.dumps({**head, "choices": [choice]}).encode()
@@ -559,6 +565,18 @@ async def main() -> int:
                     )
             await asyncio.gather(*(wait_for(f"http://127.0.0.1:{p}/") for p in ports.values()))
             traces = await scenario(c, held, checks)
+            ChatModel.requests.clear()
+            await managed_context(
+                c["a2a"],
+                c["model"],
+                ChatModel.requests,
+                lambda name: token(CHAT, A2A_AUD, name, "A2A.Access"),
+                ALICE,
+                BOB,
+                held,
+                args.database_url or database_in(logs),
+                checks,
+            )
         except BaseException:
             for name in commands:
                 tail = (logs / f"{name}.log").read_text(encoding="utf-8", errors="replace")

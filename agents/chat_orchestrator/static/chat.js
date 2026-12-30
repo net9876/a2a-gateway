@@ -6,6 +6,7 @@ const STAGES = {
   choosing: "Choosing an agent.",
   sending: "Sending the request to",
   waiting: "Waiting for",
+  saving: "Saving the answer.",
 };
 const ERRORS = {
   busy: "This chat is still working on the last message.",

@@ -47,10 +47,18 @@ def codes(text: str) -> set[str]:
     return {w.strip("-./:,").upper() for w in re.findall(r"[\w./:,-]*\d[\w./:,-]*", text)}
 
 
-def pinned(policy: ContextPolicy, text: str) -> bool:
-    """A turn that has an ID, a number or one of the policy's words for a limit or correction."""
+def weight(policy: ContextPolicy, text: str) -> int:
+    """How much a user's turn matters: 2 with one of the policy's words for a limit or a
+    correction, 1 with an ID or a number, else 0. A limit is said once and an ID often, so with
+    equal weight the repeated ID would push the limit out."""
     words = set(re.findall(r"\w+(?:'\w+)?", text.lower().replace("\u2019", "'")))
-    return bool(codes(text)) or not words.isdisjoint(policy.compaction.pin_words)
+    if not words.isdisjoint(policy.compaction.pin_words):
+        return 2
+    return 1 if codes(text) else 0
+
+
+def pinned(policy: ContextPolicy, text: str) -> bool:
+    return weight(policy, text) > 0
 
 
 def acceptable(text: str, source: str, max_tokens: int) -> bool:

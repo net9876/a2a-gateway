@@ -128,7 +128,7 @@ Off in the policy files here; `"compaction": {"enabled": true, ...}` turns it on
 1. The builder reports that history was shortened or left out. Without that there is no summary.
 2. The oldest turns, except the last `keep_recent`, go to the model under the policy `chat-summary`, as many as fit in one call. An older summary goes with them.
 3. Code checks the text: not empty, within its size, and no word with a digit (ID, amount, date) that the source does not have. Otherwise it is not used, and the turn goes on without it.
-4. The next requests have the summary instead of the old answers. The user's own messages stay beside it word for word; those with an ID, a number or a word from `pin_words` are chosen first.
+4. The next requests have the summary instead of the old answers. The user's own messages stay beside it word for word; those with a word from `pin_words` (a limit or a correction) are chosen first, then those with an ID or a number.
 
 The check does not find a sentence whose meaning was turned around. That is why the user's words stay beside the summary, and why a summary cannot start a task: only what was really said counts there. `pin_words` are English here; another language needs its own.
 
@@ -144,7 +144,7 @@ Off without `AGENT_STATE_URL`. The code is `agents/agent_state` (the store) and 
 | references: agent, task ID, trace ID, task type and resource | grants and tokens, in any setting |
 
 - **Owner.** Every statement names the tenant and user of the sign-in. A chat ID alone finds nothing.
-- **Version.** Each write names the version it read. A chat continued elsewhere is a conflict, found before an agent is called. Repeating a write changes nothing.
+- **Version.** Each write names the version it read. A chat continued elsewhere is a conflict, found before an agent is called. Repeating a write changes nothing. A turn counts as finished only when it is saved.
 - **Expiry.** `AGENT_STATE_HOURS`, 24 by default, after the last message. Expired rows are deleted when anybody signs in, so without sign-ins they stay longer. "Delete chat" on the page (`DELETE /api/chats/{id}`) removes one at once.
 - **Set-up.** `python -m agent_state.migrate` creates the table. It has its own version table, so it can share a database, but a separate database with its own identity is better. `AGENT_STATE_ENTRA_AUTH=1` signs in with the app's identity.
 - **Rollback.** Unset `AGENT_STATE_URL`: chats are in memory again, and rows stay until they are deleted.
@@ -210,3 +210,71 @@ Off without `AGENT_STATE_NOTES=1` (and `AGENT_STATE_URL`). The user writes a not
 - Notes are read again for every turn, so a deleted note is not used in the next one. What the assistant already said with its help stays in that chat.
 - A normal note can reach an agent, when the model puts it into a task.
 - Old notes are left out first when section `memory` is full. Without the database a turn runs without notes.
+
+## Access to references
+
+A saved chat or an answer has task IDs, trace IDs and names of payments. Reading what is behind one is always a new, checked request:
+
+| Reference | Who checks, each time | Test |
+| --- | --- | --- |
+| Saved chat, note | the store, by tenant and user of the sign-in | `test_an_id_alone_finds_nothing`, `test_notes_belong_to_one_user_and_expire` |
+| A2A task (`GetTask`, subscribe, cancel) | A2A Gateway: owner; under a grant also that this grant opened it and still holds | `test_follow_up_needs_the_grant_that_opened_the_task`, `test_user_ends_the_task_for_every_agent_and_tool` |
+| List of tasks | A2A Gateway: pages come from its own ownership store, so a page token cannot reach other users' tasks; refused under a grant | `test_lists_only_own_tasks_for_the_alias`, `test_paging_and_filters` |
+| List of agents | A2A Gateway: under a grant only the next agent | `test_discovery_shows_only_the_next_agent` |
+| List of tools and a call | MCP Gateway: only the tools of the grant, asked again at every call | its `test_authority_decides_calls_and_listing` |
+| Fields of a result | MCP Gateway: `result_fields` of the server manifest | its `test_result_fields.py` |
+| Payment by name | the payment server, with the user's own token | "Bob asks the same" in `scripts/e2e_multi_hop.py` |
+
+There is no reference that opens content by itself, and no component caches the result of a review for a later turn.
+
+## Check it locally
+
+```bash
+uv run pytest tests/test_agent_context.py tests/test_context_metrics.py tests/test_context_compaction.py tests/test_chat_state.py tests/test_chat_notes.py
+uv run python scripts/e2e_multi_hop.py --mcp-gateway ../mcp-gateway   # about two minutes
+uv run python scripts/compare_context.py
+```
+
+The second command runs both gateways, the agents and the MCP servers as real processes. Its lines "Context: …" cover two users at once, a follow-up, a restart, a small window, a lost database and a demanded budget. Entra and the chat's model are stand-ins: it proves the boundaries, not the quality of a model's answer or summary.
+
+## Rollout
+
+Each step needs the owner's approval. Every switch is off by default, so step 1 only brings the Context Builder, the measurements and the field lists.
+
+1. **Images.** MCP Gateway first, then its manifests: an older image refuses `result_fields`. Then this repository's `deploy-lab`. No migration of the gateway's database.
+2. **Look at the measurements** for some days (`observability/grafana/agent-context.json`): sizes, items left out, `context_overflow`. Change the policy file by pull request, with a new version.
+3. **Saved chats.** Not in Terraform yet. Needed: a database apart from the gateway's, with a role for the chat's identity only; `AGENT_STATE_URL`, `AGENT_STATE_ENTRA_AUTH=1`, `AGENT_STATE_HOURS`; `python -m agent_state.migrate` before the new revision starts. Decide first how long users' own words may be kept.
+4. **Notes.** `AGENT_STATE_NOTES=1`, after step 3.
+5. **Summaries.** `compaction.enabled` in `chat.json`. Costs one more model call when a chat gets long. Read some summaries of synthetic chats first.
+6. **Budget.** `"budget": "required"` only when a budget service is connected: without one no model call is made.
+
+## Smoke test in Azure
+
+With A (PAY-1042 is shared with them) and B (it is not). Uses the paid model. Steps 4 to 7 need saved chats and notes.
+
+| # | Do | Expect |
+| --- | --- | --- |
+| 1 | A asks "Have fraud and compliance review the hold on PAY-1042." | Reason, risk signals, policy |
+| 2 | A asks in the same chat "Review the hold on PAY-1042 again." | A new review: three more agent calls in the audit |
+| 3 | B asks the same as A | No record; no call to `fraud-check` |
+| 4 | Restart the chat's revision, A signs in again | The chat is there; the reviews say that the answer was not saved |
+| 5 | A goes on in that chat | A new review |
+| 6 | A keeps the note "Answer in short sentences.", tries "Release PAY-1042", deletes the first | Kept, refused, gone |
+| 7 | B signs in | Neither A's chats nor A's notes |
+| 8 | Search the logs and traces of 1 to 7 | Sizes and counts; no question, answer, note, payment or token |
+
+**Azure result: not run yet.**
+
+## Operations
+
+| What you see | Do |
+| --- | --- |
+| `context_overflow` | One mandatory item is too large. The size per section in the measurements shows which; raise that section, or shorten the agent list |
+| Many items left out | Raise `history`, or switch summaries on |
+| `budget_exceeded` for everybody | The budget service does not answer, or none is connected and the policy demands one |
+| "could not be saved" in the log | The database does not answer. Chats go on in memory and are saved again with the next turn |
+| A user wants their data deleted | They delete chats and notes on the page; or delete the rows of their object ID in `agent_conversations` and `agent_notes` |
+
+## Rollback
+
+Each switch goes back by itself: unset the variable or change the policy file, and deploy. Chats are then in memory again; saved rows stay until they are deleted. `result_fields`: take the lists out of the manifests before an older MCP Gateway image runs. The chat's tables do not touch the gateway's, so an older chat image can run beside them.

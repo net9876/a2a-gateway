@@ -172,8 +172,9 @@ class Conversation:
     """Of the saved state; 0 is not saved."""
     unsure: str = ""
     """A write whose result is not known."""
-    saving: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
-    """One write at a time, so versions follow each other."""
+    unsaved: bool = False
+    """The turn has its result, but the database does not yet. It counts as running until then:
+    another window would otherwise read the older state."""
     stage: Stage | None = None
     """Set while a turn runs."""
     agent: dict[str, str] | None = None
@@ -181,7 +182,7 @@ class Conversation:
 
     @property
     def busy(self) -> bool:
-        return self.stage is not None
+        return self.stage is not None or self.unsaved
 
     @property
     def title(self) -> str:
@@ -192,7 +193,7 @@ class Conversation:
             "id": self.id,
             "title": self.title,
             "messages": [m.view() for m in self.messages],
-            "stage": self.stage,
+            "stage": self.stage or ("saving" if self.unsaved else None),
             "agent": self.agent,
             "failure": self.failure.view() if self.failure else None,
         }

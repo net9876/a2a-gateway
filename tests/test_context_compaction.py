@@ -14,9 +14,24 @@ import pytest
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "agents"))
-from agent_context import BudgetExceeded, Item, load_policy, model_call, pinned  # noqa: E402
+from agent_context import (  # noqa: E402
+    BudgetExceeded,
+    Item,
+    Summary,
+    build,
+    load_policy,
+    model_call,
+    pinned,
+)
 from chat_orchestrator.catalog import AgentOption  # noqa: E402
-from chat_orchestrator.planner import Memo, NoAgent, Planner, PlannerError, Said  # noqa: E402
+from chat_orchestrator.planner import (  # noqa: E402
+    Memo,
+    NoAgent,
+    Planner,
+    PlannerError,
+    Said,
+    _items,  # pyright: ignore[reportPrivateUsage]
+)
 
 AGENTS = {"faq": AgentOption("faq", "FAQ", "Answers questions.")}
 CORRECTION = "Correction: never PAY-1030, I only mean PAY-1042."
@@ -142,6 +157,19 @@ async def test_a_summary_does_not_make_a_number_something_the_user_wrote() -> No
     with pytest.raises(PlannerError, match="no_valid_choice"):
         await planner(model).decide(history, AGENTS, memo=memo)
     assert memo.summary is not None  # it was used, and still proves nothing
+
+
+@pytest.mark.req("CTX-008")
+@pytest.mark.parametrize("summarized", [False, True])
+def test_a_repeated_id_does_not_push_out_a_limit(summarized: bool) -> None:
+    policy = load_policy("chat")
+    policy = replace(policy, sections={**policy.sections, "history": 100, "pinned": 100})
+    limit = "Answer without amounts."
+    said = [Said("user", limit), *[Said("user", "Why is PAY-1042 held?")] * 20]
+    summary = Summary("The user asked about PAY-1042.", 15) if summarized else None
+    built = build(policy, _items(said, AGENTS, None, policy, summary))
+    text = json.dumps(built.messages)
+    assert limit in text and text.count("Why is") < 20
 
 
 @pytest.mark.req("CTX-003")
