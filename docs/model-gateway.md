@@ -189,7 +189,9 @@ What follows from this:
 
 - **Both cheap candidates retire within four months.** A replacement for `gpt-4.1-mini` has to be evaluated before 2027-04-14 with or without this gateway. Microsoft names `gpt-5-mini` for regional and `gpt-6-luna` for Data Zone and Global deployments.
 - **`gpt-5-mini` is not a safe place for customer data as deployed.** With data class `internal` or above it is filtered out. A Data Zone deployment would solve that; creating one is a change in Azure and needs the owner.
-- `gpt-4.1-mini` and `gpt-5-mini` are set to upgrade their version automatically. The version check on every answer turns such an upgrade into a blocked deployment, so this setting should be changed before the switch.
+- `gpt-4.1-mini`, `gpt-5-mini` and `text-embedding-3-small` are set to upgrade their version automatically. The version check on every answer turns such an upgrade into a blocked deployment, so this setting should be changed before the switch.
+
+`modelgw drift lab-foundry=<resource ID of the account>` repeats this comparison with your own `az` sign-in and reading rights. On 2026-12-30 it found no difference, only the three automatic upgrades.
 
 ## Plan
 

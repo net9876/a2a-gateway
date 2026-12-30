@@ -19,7 +19,7 @@ def refusals(d: Deployment, today: date) -> tuple[str, ...]:
     day named in a manifest still counts, except the provider's retirement day."""
     why: list[str] = []
     if d.state != "approved":
-        why.append("not_approved")
+        why.append("suspended" if d.state == "suspended" else "not_approved")
     if d.model.retires_on is not None and today >= d.model.retires_on:
         why.append("model_retired")
     if d.evaluation is None:

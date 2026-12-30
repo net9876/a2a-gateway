@@ -27,6 +27,7 @@ Date: 2026-12-30. Status: proposed (accepted when this pull request is merged). 
 6. **Drift is found, not fixed.** `modelgw drift` compares manifests with what the provider lists (model, version, SKU, automatic upgrades) and reports. It needs read access to the account's management API, so it runs with an operator's sign-in, not the service's. The model name and version in each answer are compared on every call: another one than registered blocks the deployment.
 7. **Health is not approval.** Errors, latency and circuit state live in their own table, expire by themselves, and can only take a deployment out for a while.
 8. **Rapid stop:** `modelgw suspend deployment|model|profile|caller <name>`. It raises the registry generation, which replicas poll every few seconds. It survives restarts. Going back to an earlier registry is a reverted pull request.
+   A manifest whose file is removed keeps its row, marked as removed. So a retired deployment cannot return as a new one.
 9. **Every change** goes to an append-only audit table with actor, before and after. Every call's audit event names the versions of profile, deployment, price and policy it used.
 10. **Callers see profiles only.** `GET /v1/models` lists the ones the caller may use, with limits. Deployments, regions and prices are visible to administrators.
 
