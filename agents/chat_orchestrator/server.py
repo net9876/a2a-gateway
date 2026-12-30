@@ -318,19 +318,22 @@ class Chat:
     async def _run(self, chat: Conversation, session: Session) -> None:
         USER_TOKEN.set(session.user.token)  # this task only: turns of other users have their own
         # Saved before the turn too: if the chat was continued elsewhere, no agent is called.
-        if not await self._save(chat, session, before_turn=True):
+        if not await self._save(chat, session):
             return
         chat.notes = await self._notes_for_model(session)
+        chat.unsaved = self._keeping is not None
         try:
             await self._orchestrator.run(chat)
         finally:
             # Also when the app stops: a cancelled turn still writes what it has.
-            last = asyncio.create_task(self._save(chat, session, before_turn=False))
+            last = asyncio.create_task(self._save(chat, session))
             try:
                 await asyncio.shield(last)
             except asyncio.CancelledError:
                 await last
                 raise
+            finally:
+                chat.unsaved = False
 
     # ---- saved state ---------------------------------------------------------------------
 
@@ -352,17 +355,12 @@ class Chat:
             except (ValueError, KeyError, TypeError):
                 log.error("a saved chat could not be read")
 
-    async def _save(self, chat: Conversation, session: Session, *, before_turn: bool) -> bool:
+    async def _save(self, chat: Conversation, session: Session) -> bool:
         """False when somebody else changed the chat; it then has the saved state. Without the
         database the chat goes on in memory."""
         if self._keeping is None:
             return True
-        async with chat.saving:
-            return await self._write(self._keeping, chat, session, before_turn)
-
-    async def _write(
-        self, keeping: Keeping, chat: Conversation, session: Session, before_turn: bool
-    ) -> bool:
+        keeping = self._keeping
         write = secrets.token_hex(16)
         state = saved.dump(chat, self._policy, save_answers=keeping.save_answers)
         store, owner = keeping.store, self._owner(session)
@@ -377,8 +375,7 @@ class Chat:
             log.error("a chat could not be saved: %s", exc)
             return True
         except Conflict:
-            if chat.busy and not before_turn:
-                return False  # the next turn has begun; its own first write finds the conflict
+            pass
         latest = None
         try:
             if found := await store.get(owner, chat.id):

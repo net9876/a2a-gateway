@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 from collections.abc import AsyncIterator, Callable
@@ -232,6 +233,36 @@ async def test_two_windows_cannot_run_the_same_chat(start: Start) -> None:
     ]
     assert (await browser.retry(chat))["failure"] is None and len(one.gw.sent) == calls
     assert (await browser.say(chat, "Again"))["failure"] is None
+
+
+async def test_a_turn_ends_only_when_it_is_saved(start: Start, engine: AsyncEngine) -> None:
+    """Otherwise a window opened in between reads the older state."""
+
+    class Slow(ConversationStore):
+        gate, waiting = asyncio.Event(), asyncio.Event()
+        writes = 0
+
+        async def save(self, *args: Any, **kwargs: Any) -> int:
+            self.writes += 1
+            if self.writes == 2:  # after the turn
+                self.waiting.set()
+                await self.gate.wait()
+            return await super().save(*args, **kwargs)
+
+    store = Slow(engine, DAY)
+    one = start(store=store)
+    browser, chat = await one.start()
+    await browser.post(chat, "First")
+    async with asyncio.timeout(10):
+        await store.waiting.wait()
+    view = (await browser.http.get(f"/api/chats/{chat}")).json()
+    assert view["stage"] == "saving"
+    assert len(view["messages"]) == 2  # the answer is already shown
+    assert (await browser.post(chat, "Second")).json() == {"error": "busy"}
+    store.gate.set()
+    await browser.settled(chat)
+    found = await store.get(ALICE, chat)
+    assert found is not None and found.version == 2
 
 
 async def test_a_deleted_chat_is_gone(start: Start, engine: AsyncEngine) -> None:

@@ -144,7 +144,7 @@ Off without `AGENT_STATE_URL`. The code is `agents/agent_state` (the store) and 
 | references: agent, task ID, trace ID, task type and resource | grants and tokens, in any setting |
 
 - **Owner.** Every statement names the tenant and user of the sign-in. A chat ID alone finds nothing.
-- **Version.** Each write names the version it read. A chat continued elsewhere is a conflict, found before an agent is called. Repeating a write changes nothing.
+- **Version.** Each write names the version it read. A chat continued elsewhere is a conflict, found before an agent is called. Repeating a write changes nothing. A turn counts as finished only when it is saved.
 - **Expiry.** `AGENT_STATE_HOURS`, 24 by default, after the last message. Expired rows are deleted when anybody signs in, so without sign-ins they stay longer. "Delete chat" on the page (`DELETE /api/chats/{id}`) removes one at once.
 - **Set-up.** `python -m agent_state.migrate` creates the table. It has its own version table, so it can share a database, but a separate database with its own identity is better. `AGENT_STATE_ENTRA_AUTH=1` signs in with the app's identity.
 - **Rollback.** Unset `AGENT_STATE_URL`: chats are in memory again, and rows stay until they are deleted.
