@@ -12,7 +12,8 @@
 # deploy_client_id), AZURE_TENANT_ID, AZURE_SUBSCRIPTION_ID. Variables: LAB_RESOURCE_GROUP,
 # LAB_ACR (terraform output acr_name), and LAB_CHAT=true once the optional chat app exists
 # (chat_enabled in Terraform, ADR 0013); without it the chat is not built or rolled out.
-# LAB_USER_IDENTITY=true and LAB_MULTI_HOP=true likewise, once those agents exist.
+# LAB_USER_IDENTITY=true and LAB_MULTI_HOP=true likewise, once those agents exist, and
+# LAB_CHAT_STATE=true once the chat has its database (chat_state_enabled).
 name: deploy-lab
 
 on:
@@ -36,6 +37,7 @@ jobs:
       RG: ${{ vars.LAB_RESOURCE_GROUP }}
       ACR: ${{ vars.LAB_ACR }}
       CHAT: ${{ vars.LAB_CHAT }}
+      CHAT_STATE: ${{ vars.LAB_CHAT_STATE }}
       USER_IDENTITY: ${{ vars.LAB_USER_IDENTITY }}
       MULTI_HOP: ${{ vars.LAB_MULTI_HOP }}
       IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/deploy-lab.yml@refs/heads/main
@@ -133,6 +135,17 @@ jobs:
           for app in a2agw-echo a2agw-echo-legacy; do
             az containerapp update -g "$RG" -n "$app" --container-name agent --image "$a2agw_echo" -o none
           done
+          if [ "$CHAT_STATE" = true ]; then # the tables first: the new chat may need them
+            az containerapp job update -g "$RG" -n caj-a2agw-chat-db --container-name prepare --image "$a2agw_chat" -o none
+            run="$(az containerapp job start -g "$RG" -n caj-a2agw-chat-db --query name -o tsv)"
+            status=""
+            for _ in $(seq 1 60); do
+              status="$(az containerapp job execution show -g "$RG" -n caj-a2agw-chat-db --job-execution-name "$run" --query properties.status -o tsv)"
+              case "$status" in Succeeded) break;; Failed|Stopped|Degraded) break;; esac
+              sleep 5
+            done
+            test "$status" = Succeeded || { echo "chat database: $status"; exit 1; }
+          fi
           [ "$CHAT" != true ] || az containerapp update -g "$RG" -n a2agw-chat --container-name chat --image "$a2agw_chat" -o none
       - name: smoke test
         run: |

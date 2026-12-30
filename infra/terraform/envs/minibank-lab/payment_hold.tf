@@ -32,13 +32,14 @@ data "azuread_application" "mcp_gateway" {
 
 locals {
   payment_hold_app = "a2agw-payment-hold"
-  payment_hold_env = {
+  payment_hold_env = merge({
+    OTEL_SERVICE_NAME = local.payment_hold_app
     AZURE_CLIENT_ID   = azurerm_user_assigned_identity.payment_hold.client_id
     MCP_GATEWAY_URL   = "https://ca-mcpgw-dataplane.${data.azurerm_container_app_environment.shared.default_domain}/mcp"
     MCP_GATEWAY_SCOPE = "api://${data.azuread_application.mcp_gateway.client_id}/.default"
     MODEL_ENDPOINT    = "https://${var.model.account}.openai.azure.com/openai/v1/"
     MODEL_DEPLOYMENT  = var.model.deployment
-  }
+  }, local.otlp_env)
 }
 
 resource "azurerm_user_assigned_identity" "payment_hold" {
@@ -95,6 +96,15 @@ resource "azurerm_container_app" "payment_hold" {
     identity            = azurerm_user_assigned_identity.payment_hold.id
   }
 
+  dynamic "secret" {
+    for_each = local.otlp_on ? [1] : []
+    content {
+      name                = "otlp-headers"
+      key_vault_secret_id = local.otlp_secret_uri
+      identity            = azurerm_user_assigned_identity.payment_hold.id
+    }
+  }
+
   ingress {
     external_enabled = false
     target_port      = 8080
@@ -125,6 +135,13 @@ resource "azurerm_container_app" "payment_hold" {
         name        = "PAYMENT_HOLD_TOKEN"
         secret_name = "gateway-token"
       }
+      dynamic "env" {
+        for_each = local.otlp_on ? [1] : []
+        content {
+          name        = "OTEL_EXPORTER_OTLP_HEADERS"
+          secret_name = "otlp-headers"
+        }
+      }
     }
   }
 
@@ -135,6 +152,7 @@ resource "azurerm_container_app" "payment_hold" {
   depends_on = [
     azurerm_role_assignment.payment_hold_acr_pull,
     azurerm_role_assignment.payment_hold_secret,
+    azurerm_role_assignment.otlp_reader,
   ]
 }
 
