@@ -27,8 +27,8 @@ from agent_context import (
     build,
     load_policy,
     model_call,
-    pinned,
     summarize,
+    weight,
 )
 from openai import AsyncOpenAI, OpenAIError
 
@@ -239,7 +239,7 @@ def _items(
     for i, s in enumerate(conversation):
         if i < covers and s.role != "user":
             continue
-        rank = (2 if pinned(policy, s.text) else 1) if s.role == "user" else 0
+        rank = 1 + weight(policy, s.text) if s.role == "user" else 0
         section = "request" if i == last else "pinned" if i < covers else "history"
         items.append(
             Item(

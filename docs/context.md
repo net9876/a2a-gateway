@@ -128,7 +128,7 @@ Off in the policy files here; `"compaction": {"enabled": true, ...}` turns it on
 1. The builder reports that history was shortened or left out. Without that there is no summary.
 2. The oldest turns, except the last `keep_recent`, go to the model under the policy `chat-summary`, as many as fit in one call. An older summary goes with them.
 3. Code checks the text: not empty, within its size, and no word with a digit (ID, amount, date) that the source does not have. Otherwise it is not used, and the turn goes on without it.
-4. The next requests have the summary instead of the old answers. The user's own messages stay beside it word for word; those with an ID, a number or a word from `pin_words` are chosen first.
+4. The next requests have the summary instead of the old answers. The user's own messages stay beside it word for word; those with a word from `pin_words` (a limit or a correction) are chosen first, then those with an ID or a number.
 
 The check does not find a sentence whose meaning was turned around. That is why the user's words stay beside the summary, and why a summary cannot start a task: only what was really said counts there. `pin_words` are English here; another language needs its own.
 

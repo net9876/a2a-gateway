@@ -14,7 +14,7 @@ from agent_context.builder import (
     estimate_tokens,
 )
 from agent_context.calls import ModelCall, model_call
-from agent_context.compaction import Summary, Turn, pinned, summarize
+from agent_context.compaction import Summary, Turn, pinned, summarize, weight
 from agent_context.policy import ContextPolicy, PolicyError, load_policy
 
 __all__ = [
@@ -36,4 +36,5 @@ __all__ = [
     "model_call",
     "pinned",
     "summarize",
+    "weight",
 ]
