@@ -12,7 +12,12 @@ model = { account = "<account>", resource_group = "<rg>", deployment = "gpt-4.1-
 # One task across three agents (ADR 0016). First docs/multi-hop.md: MCP Gateway goes along.
 # multi_hop_enabled    = true
 # mcp_gateway_identity = "<MCP Gateway: terraform output gateway_identity_name>"
-# otlp_endpoint   = "https://otlp-gateway-<region>.grafana.net/otlp"  # after the otlp-headers secret
+# Traces and metrics (ADR 0005), with MCP Gateway's token or a secret otlp-headers in the own vault.
+# otlp_endpoint       = "https://otlp-gateway-<region>.grafana.net/otlp"
+# otlp_headers_secret = { vault = "<MCP Gateway's Key Vault>", name = "grafana-otlp-headers" }
+# Chats that survive a restart (docs/context.md). Then the GitHub variable LAB_CHAT_STATE=true.
+# chat_state_enabled = true
+# chat_state_hours   = 24
 
 # gh api repos/<owner>/<name>/actions/oidc/customization/sub --jq .sub_claim_prefix
 github_subject_prefix = "repo:<owner>@<owner-id>/<name>@<repo-id>"

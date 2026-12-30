@@ -24,7 +24,7 @@ locals {
     A2AGW_REQUEST_TIMEOUT_SECONDS = "180"
     # Two replicas at most share every limit through the database (ADR 0004).
     OTEL_SERVICE_NAME = "a2agw"
-  }, local.otlp_on ? { OTEL_EXPORTER_OTLP_ENDPOINT = var.otlp_endpoint } : {})
+  }, local.otlp_env)
   echo_apps = {
     "a2agw-echo"        = []
     "a2agw-echo-legacy" = ["--legacy"]
@@ -76,7 +76,7 @@ resource "azurerm_container_app" "gateway" {
     for_each = local.otlp_on ? [1] : []
     content {
       name                = "otlp-headers"
-      key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/otlp-headers"
+      key_vault_secret_id = local.otlp_secret_uri
       identity            = azurerm_user_assigned_identity.gateway.id
     }
   }
@@ -158,6 +158,7 @@ resource "azurerm_container_app" "gateway" {
   depends_on = [
     azurerm_role_assignment.acr_pull,
     azurerm_role_assignment.kv_gateway,
+    azurerm_role_assignment.otlp_reader,
     azurerm_postgresql_flexible_server_active_directory_administrator.gateway,
   ]
 }

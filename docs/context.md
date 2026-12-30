@@ -231,6 +231,7 @@ There is no reference that opens content by itself, and no component caches the 
 
 ```bash
 uv run pytest tests/test_agent_context.py tests/test_context_metrics.py tests/test_context_compaction.py tests/test_chat_state.py tests/test_chat_notes.py
+A2AGW_TEST_DATABASE_URL=postgresql+asyncpg://… uv run pytest tests/test_chat_database.py   # PostgreSQL only
 uv run python scripts/e2e_multi_hop.py --mcp-gateway ../mcp-gateway   # about two minutes
 uv run python scripts/compare_context.py
 ```
@@ -242,9 +243,16 @@ The second command runs both gateways, the agents and the MCP servers as real pr
 Each step needs the owner's approval. Every switch is off by default, so step 1 only brings the Context Builder, the measurements and the field lists.
 
 1. **Images.** MCP Gateway first, then its manifests: an older image refuses `result_fields`. Then this repository's `deploy-lab`. No migration of the gateway's database.
-2. **Look at the measurements** for some days (needs `otlp_endpoint` in Terraform; `observability/grafana/agent-context.json`): sizes, items left out, `context_overflow`. Change the policy file by pull request, with a new version.
-3. **Saved chats.** Not in Terraform yet. Needed: a database apart from the gateway's, with a role for the chat's identity only; `AGENT_STATE_URL`, `AGENT_STATE_ENTRA_AUTH=1`, `AGENT_STATE_HOURS`; `python -m agent_state.migrate` before the new revision starts. Decide first how long users' own words may be kept.
-4. **Notes.** `AGENT_STATE_NOTES=1`, after step 3.
+2. **Telemetry.** `otlp_endpoint` and `otlp_headers_secret` in `terraform.tfvars`, then apply. MCP Gateway's Grafana token is read from its vault, so there is one token to rotate. The gateway, the chat and the two payment-hold agents may read that one secret; the multi-hop agents record nothing and get neither the secret nor the endpoint. Look at the measurements for some days (`observability/grafana/agent-context.json`): sizes, items left out, `context_overflow`. Change the policy file by pull request, with a new version.
+3. **Saved chats.** Decide first how long users' own words may be kept (`chat_state_hours`, 24 by default; backups of the server keep deleted rows for its backup period). Then `chat_state_enabled = true` and apply, set the GitHub variable `LAB_CHAT_STATE=true`, and run `deploy-lab`. Between the two the chat goes on in memory only.
+
+   | Who | May do in `a2agw_chat` |
+   | --- | --- |
+   | Job `caj-a2agw-chat-db`, with the gateway's identity (administrator of the server already) | Make the chat's role and the tables: `python -m agent_state.prepare` |
+   | The chat's identity | Read, add, change and delete rows. No change of tables, no right on tables of other databases |
+
+   The workflow runs the job with the new image before it rolls out the chat, and stops when the job fails.
+4. **Notes.** `chat_notes_enabled = true`, after step 3.
 5. **Summaries.** `compaction.enabled` in `chat.json`. Costs one more model call when a chat gets long. Read some summaries of synthetic chats first.
 6. **Budget.** `"budget": "required"` only when a budget service is connected: without one no model call is made.
 
@@ -287,4 +295,4 @@ With A (PAY-1042 is shared with them) and B (it is not). Uses the paid model. St
 
 ## Rollback
 
-Each switch goes back by itself: unset the variable or change the policy file, and deploy. Chats are then in memory again; saved rows stay until they are deleted. `result_fields`: take the lists out of the manifests before an older MCP Gateway image runs. The chat's tables do not touch the gateway's, so an older chat image can run beside them.
+Each switch goes back by itself. For saved chats: `LAB_CHAT_STATE=false`, then `chat_state_enabled = false`; that apply deletes the database with all chats. Otherwise unset the variable or change the policy file, and deploy. Chats are then in memory again; saved rows stay until they are deleted. `result_fields`: take the lists out of the manifests before an older MCP Gateway image runs. The chat's tables do not touch the gateway's, so an older chat image can run beside them.

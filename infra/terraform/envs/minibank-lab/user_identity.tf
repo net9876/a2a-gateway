@@ -36,6 +36,7 @@ locals {
     A2AGW_PAYMENT_HOLD_USER_CLIENT_ID    = azuread_application.payment_hold_user[0].client_id
   } : {}
   payment_hold_user_env = var.user_identity_enabled ? merge(local.payment_hold_env, {
+    OTEL_SERVICE_NAME     = local.payment_hold_user_app
     AZURE_CLIENT_ID       = azurerm_user_assigned_identity.payment_hold_user[0].client_id
     MCP_GATEWAY_SCOPE     = "api://${data.azuread_application.mcp_gateway.client_id}/Mcp.Access"
     TENANT_ID             = local.tenant_id
@@ -187,6 +188,15 @@ resource "azurerm_container_app" "payment_hold_user" {
     identity = azurerm_user_assigned_identity.payment_hold_user[0].id
   }
 
+  dynamic "secret" {
+    for_each = local.otlp_on ? [1] : []
+    content {
+      name                = "otlp-headers"
+      key_vault_secret_id = local.otlp_secret_uri
+      identity            = azurerm_user_assigned_identity.payment_hold_user[0].id
+    }
+  }
+
   ingress {
     external_enabled = false
     target_port      = 8080
@@ -213,6 +223,13 @@ resource "azurerm_container_app" "payment_hold_user" {
           value = env.value
         }
       }
+      dynamic "env" {
+        for_each = local.otlp_on ? [1] : []
+        content {
+          name        = "OTEL_EXPORTER_OTLP_HEADERS"
+          secret_name = "otlp-headers"
+        }
+      }
     }
   }
 
@@ -220,7 +237,10 @@ resource "azurerm_container_app" "payment_hold_user" {
     ignore_changes = [template[0].container[0].image] # deploy-lab workflow
   }
 
-  depends_on = [azurerm_role_assignment.payment_hold_user_acr_pull]
+  depends_on = [
+    azurerm_role_assignment.payment_hold_user_acr_pull,
+    azurerm_role_assignment.otlp_reader,
+  ]
 }
 
 output "user_identity" {

@@ -35,20 +35,19 @@ locals {
   chat_app   = "a2agw-chat"
   chat_url   = "https://${local.chat_app}.${data.azurerm_container_app_environment.shared.default_domain}"
   chat_count = var.chat_enabled ? 1 : 0
-  chat_otlp  = var.chat_enabled && local.otlp_on
   chat_users = var.chat_enabled ? setunion(var.chat_user_object_ids, [data.azuread_client_config.current.object_id]) : []
   chat_env = var.chat_enabled ? merge({
-    AZURE_CLIENT_ID                                  = azurerm_user_assigned_identity.chat[0].client_id
-    CHAT_PUBLIC_URL                                  = local.chat_url
-    A2A_GATEWAY_URL                                  = local.public_url
-    A2A_GATEWAY_SCOPE                                = "api://${azuread_application.gateway.client_id}/.default"
-    MODEL_ENDPOINT                                   = "https://${var.model.account}.openai.azure.com/openai/v1/"
-    MODEL_DEPLOYMENT                                 = var.model.deployment
-    SIGN_IN_TENANT_ID                                = local.tenant_id
-    SIGN_IN_CLIENT_ID                                = azuread_application.chat[0].client_id
-    OTEL_SERVICE_NAME                                = local.chat_app
-    }, local.otlp_on ? { OTEL_EXPORTER_OTLP_ENDPOINT = var.otlp_endpoint } : {}, var.user_identity_enabled ? {
-    A2A_GATEWAY_USER_SCOPE                           = "api://${azuread_application.gateway.client_id}/A2A.Access"
+    AZURE_CLIENT_ID   = azurerm_user_assigned_identity.chat[0].client_id
+    CHAT_PUBLIC_URL   = local.chat_url
+    A2A_GATEWAY_URL   = local.public_url
+    A2A_GATEWAY_SCOPE = "api://${azuread_application.gateway.client_id}/.default"
+    MODEL_ENDPOINT    = "https://${var.model.account}.openai.azure.com/openai/v1/"
+    MODEL_DEPLOYMENT  = var.model.deployment
+    SIGN_IN_TENANT_ID = local.tenant_id
+    SIGN_IN_CLIENT_ID = azuread_application.chat[0].client_id
+    OTEL_SERVICE_NAME = local.chat_app
+    }, local.otlp_env, local.chat_state_env, var.user_identity_enabled ? {
+    A2A_GATEWAY_USER_SCOPE = "api://${azuread_application.gateway.client_id}/A2A.Access"
   } : {}) : {}
 }
 
@@ -83,15 +82,6 @@ resource "azurerm_role_assignment" "chat_model" {
   count                = local.chat_count
   scope                = data.azurerm_cognitive_account.model.id
   role_definition_name = "Cognitive Services OpenAI User"
-  principal_id         = azurerm_user_assigned_identity.chat[0].principal_id
-  principal_type       = "ServicePrincipal"
-}
-
-# This one secret only, and only with export on.
-resource "azurerm_role_assignment" "chat_otlp_secret" {
-  count                = local.chat_otlp ? 1 : 0
-  scope                = "${azurerm_key_vault.this.id}/secrets/otlp-headers"
-  role_definition_name = "Key Vault Secrets User"
   principal_id         = azurerm_user_assigned_identity.chat[0].principal_id
   principal_type       = "ServicePrincipal"
 }
@@ -186,7 +176,7 @@ resource "azurerm_container_app" "chat" {
     for_each = local.otlp_on ? [1] : []
     content {
       name                = "otlp-headers"
-      key_vault_secret_id = "${azurerm_key_vault.this.vault_uri}secrets/otlp-headers"
+      key_vault_secret_id = local.otlp_secret_uri
       identity            = azurerm_user_assigned_identity.chat[0].id
     }
   }
@@ -211,7 +201,7 @@ resource "azurerm_container_app" "chat" {
 
   template {
     min_replicas = 0
-    max_replicas = 1 # sessions live in memory (ADR 0013)
+    max_replicas = 1 # sessions live in memory (ADR 0013), saved chats or not
     container {
       name   = "chat"
       image  = "${local.acr}/${coalesce(var.chat_image, "missing")}"
@@ -254,7 +244,7 @@ resource "azurerm_container_app" "chat" {
 
   depends_on = [
     azurerm_role_assignment.chat_acr_pull,
-    azurerm_role_assignment.chat_otlp_secret,
+    azurerm_role_assignment.otlp_reader,
   ]
 }
 

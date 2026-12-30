@@ -72,9 +72,36 @@ variable "allowed_ip_ranges" {
 }
 
 variable "otlp_endpoint" {
-  description = "OTLP endpoint (ADR 0005). Needs the Key Vault secret otlp-headers first. null = export off."
+  description = "OTLP endpoint (ADR 0005). Needs the Key Vault secret with the header first. null = export off."
   type        = string
   default     = null
+}
+
+variable "otlp_headers_secret" {
+  description = "An existing Key Vault secret with the OTLP header, e.g. MCP Gateway's grafana-otlp-headers, so that there is one token to rotate. null = secret otlp-headers in this gateway's own vault."
+  type        = object({ vault = string, name = string })
+  default     = null
+}
+
+data "azurerm_key_vault" "otlp" {
+  count               = var.otlp_headers_secret == null ? 0 : 1
+  name                = var.otlp_headers_secret.vault
+  resource_group_name = data.azurerm_resource_group.lab.name
+}
+
+# The apps that record spans or metrics may read this one secret. The multi-hop agents call no
+# model and record none, so they get neither the secret nor the endpoint.
+resource "azurerm_role_assignment" "otlp_reader" {
+  for_each = local.otlp_on ? merge(
+    { gateway = azurerm_user_assigned_identity.gateway.principal_id },
+    { payment-hold = azurerm_user_assigned_identity.payment_hold.principal_id },
+    { for i in azurerm_user_assigned_identity.chat : "chat" => i.principal_id },
+    { for i in azurerm_user_assigned_identity.payment_hold_user : "payment-hold-user" => i.principal_id },
+  ) : {}
+  scope                = local.otlp_secret_scope
+  role_definition_name = "Key Vault Secrets User"
+  principal_id         = each.value
+  principal_type       = "ServicePrincipal"
 }
 
 data "azuread_client_config" "current" {}
@@ -115,4 +142,10 @@ locals {
   gateway_app = "a2agw-gateway"
   public_url  = "https://${local.gateway_app}.${data.azurerm_container_app_environment.shared.default_domain}"
   otlp_on     = var.otlp_endpoint != null
+  otlp_env = local.otlp_on ? {
+    OTEL_EXPORTER_OTLP_ENDPOINT = var.otlp_endpoint
+    OTEL_RESOURCE_ATTRIBUTES    = "deployment.environment.name=lab"
+  } : {}
+  otlp_secret_uri   = var.otlp_headers_secret == null ? "${azurerm_key_vault.this.vault_uri}secrets/otlp-headers" : "${data.azurerm_key_vault.otlp[0].vault_uri}secrets/${var.otlp_headers_secret.name}"
+  otlp_secret_scope = var.otlp_headers_secret == null ? "${azurerm_key_vault.this.id}/secrets/otlp-headers" : "${data.azurerm_key_vault.otlp[0].id}/secrets/${var.otlp_headers_secret.name}"
 }
