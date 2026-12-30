@@ -101,7 +101,9 @@ jobs:
         with:
           terraform_version: 1.15.4
       - run: terraform fmt -check -recursive
-      - run: terraform init -backend=false -input=false -lockfile=readonly
+      # The lock file has the checksums of all platforms' packages (zh:) but only Windows' h1:.
+      # init checks the former and adds the latter for Linux here, in the runner only.
+      - run: terraform init -backend=false -input=false
       - run: terraform validate
       - run: terraform test
 
