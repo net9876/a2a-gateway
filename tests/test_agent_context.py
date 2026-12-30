@@ -39,6 +39,8 @@ RAW: Doc = {
     "window_tokens": 500,
     "output_tokens": 100,
     "sections": {"rules": 100, "tools": 100, "history": 400, "request": 400},
+    "budget": "measure",
+    "compaction": {"enabled": False, "keep_recent": 1, "pin_words": []},
     "fields": {"evidence": ["status"]},
 }
 
@@ -163,7 +165,7 @@ def test_sizes_count_bytes_not_letters() -> None:
 
 def chat_items(conversation: list[Said], **options: Any) -> list[Item]:
     agents = options.get("agents") or {"a": AgentOption("a", "A")}
-    return _items(conversation, agents, options.get("question"))
+    return _items(conversation, agents, options.get("question"), load_policy("chat"), None)
 
 
 @pytest.mark.req("CTX-002")

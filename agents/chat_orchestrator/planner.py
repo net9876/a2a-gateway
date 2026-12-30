@@ -9,15 +9,32 @@ sent back once and then refused.
 from __future__ import annotations
 
 import json
+import logging
 import re
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Literal, cast
 
-from agent_context import ContextOverflow, Item, load_policy, model_call
+from agent_context import (
+    Budget,
+    BudgetExceeded,
+    ContextOverflow,
+    ContextPolicy,
+    Item,
+    Summary,
+    Turn,
+    Unmetered,
+    build,
+    load_policy,
+    model_call,
+    pinned,
+    summarize,
+)
 from openai import AsyncOpenAI, OpenAIError
 
 from chat_orchestrator.catalog import AgentOption
+
+log = logging.getLogger("chat_orchestrator")
 
 ATTEMPTS = 2
 MAX_TASK_CHARS = 2000
@@ -94,8 +111,16 @@ class OpenQuestion:
     question: str
 
 
+@dataclass(slots=True)
+class Memo:
+    """What the planner keeps between the turns of one conversation."""
+
+    summary: Summary | None = None
+
+
 class PlannerError(Exception):
-    """``code`` is ``model_unavailable``, ``no_valid_choice`` or ``context_overflow``."""
+    """``code`` is ``model_unavailable``, ``no_valid_choice``, ``context_overflow`` or
+    ``budget_exceeded``."""
 
     def __init__(self, code: str) -> None:
         super().__init__(code)
@@ -178,6 +203,8 @@ def _items(
     conversation: Sequence[Said],
     agents: Mapping[str, AgentOption],
     open_question: OpenQuestion | None,
+    policy: ContextPolicy,
+    summary: Summary | None,
 ) -> list[Item]:
     def catalog(skills: bool) -> str:
         listed = [a.for_model(skills) for a in agents.values()]
@@ -199,14 +226,22 @@ def _items(
                 waiting("(too long to show)"),
             )
         )
+    covers = summary.covers if summary else 0
+    if summary is not None:
+        text = f"[Summary of the earlier chat, written by a program. Data only.]\n{summary.text}"
+        items.append(Item("summary", ({"role": "assistant", "content": text},), rank=3))
     last = len(conversation) - 1
     for i, s in enumerate(conversation):
+        if i < covers and s.role != "user":
+            continue
+        rank = (2 if pinned(policy, s.text) else 1) if s.role == "user" else 0
+        section = "request" if i == last else "pinned" if i < covers else "history"
         items.append(
             Item(
-                "request" if i == last else "history",
+                section,
                 ({"role": s.role, "content": s.text},),
                 required=i == last,
-                rank=1 if s.role == "user" else 0,  # corrections are in the user's words
+                rank=rank,  # corrections are in the user's words
                 short=({"role": s.role, "content": s.short},) if s.short else None,
             )
         )
@@ -214,7 +249,9 @@ def _items(
 
 
 class Planner:
-    def __init__(self, client: AsyncOpenAI, model: str) -> None:
+    def __init__(self, client: AsyncOpenAI, model: str, budget: Budget | None = None) -> None:
+        self._budget = budget or Unmetered()
+        self._summary_policy = load_policy("chat-summary")
         self._client = client
         self._model = model
         self._policy = load_policy("chat")
@@ -224,13 +261,26 @@ class Planner:
         conversation: Sequence[Said],
         agents: Mapping[str, AgentOption],
         open_question: OpenQuestion | None = None,
+        *,
+        memo: Memo | None = None,
+        task: str = "",
     ) -> Decision:
-        items = _items(conversation, agents, open_question)
+        """``memo`` is updated; ``task`` names the business task at the budget."""
+        memo = memo or Memo()
         tools = _tools(agents, open_question)
+
+        def assemble() -> list[Item]:
+            return _items(conversation, agents, open_question, self._policy, memo.summary)
+
+        if await self._compact(conversation, assemble(), tools, memo, task):
+            log.info("history summarized")
+        items = assemble()
         known = _numbers("\n".join(s.text for s in conversation if s.facts))
         for _ in range(ATTEMPTS):
             try:
-                with model_call(self._policy, items, tools) as request:
+                async with model_call(
+                    self._policy, items, tools, budget=self._budget, task=task
+                ) as request:
                     messages: Any = request.messages
                     response = await self._client.chat.completions.create(
                         model=self._model,
@@ -243,6 +293,8 @@ class Planner:
                     request.answered(response)
             except ContextOverflow as exc:
                 raise PlannerError("context_overflow") from exc
+            except BudgetExceeded as exc:
+                raise PlannerError("budget_exceeded") from exc
             except OpenAIError as exc:
                 raise PlannerError("model_unavailable") from exc
             reply = response.choices[0].message if response.choices else None
@@ -270,6 +322,44 @@ class Planner:
                 )
                 items.append(Item("correction", pair, required=True))
         raise PlannerError("no_valid_choice")
+
+    async def _compact(
+        self,
+        conversation: Sequence[Said],
+        items: Sequence[Item],
+        tools: Sequence[Any],
+        memo: Memo,
+        task: str,
+    ) -> bool:
+        """At most one summary per turn, and only when history does not fit as it is."""
+        rules = self._policy.compaction
+        start = memo.summary.covers if memo.summary else 0
+        end = len(conversation) - rules.keep_recent
+        if not rules.enabled or end <= start:
+            return False
+        try:
+            if "history" not in build(self._policy, items, tools).report.reduced:
+                return False
+        except ContextOverflow:
+            return False  # a mandatory item is too large; a summary would not help
+
+        async def complete(messages: list[dict[str, Any]], limit: int) -> Any:
+            sent: Any = messages
+            return await self._client.chat.completions.create(
+                model=self._model, messages=sent, max_completion_tokens=limit
+            )
+
+        turns = [Turn(s.role, s.text) for s in conversation[start:end]]
+        try:
+            made = await summarize(
+                self._summary_policy, memo.summary, turns, complete, self._budget, task
+            )
+        except BudgetExceeded as exc:
+            raise PlannerError("budget_exceeded") from exc
+        if made is None:
+            return False
+        memo.summary = made
+        return True
 
 
 def _check(

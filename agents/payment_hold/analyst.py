@@ -10,12 +10,21 @@ from __future__ import annotations
 
 import json
 import re
+import uuid
 from collections.abc import Awaitable, Callable
 from contextlib import AbstractAsyncContextManager
 from dataclasses import asdict, dataclass
 from typing import Any
 
-from agent_context import ContextOverflow, ContextPolicy, Item, load_policy, model_call
+from agent_context import (
+    Budget,
+    BudgetExceeded,
+    ContextOverflow,
+    ContextPolicy,
+    Item,
+    load_policy,
+    model_call,
+)
 from openai import AsyncOpenAI
 from opentelemetry import context as otel
 from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapPropagator
@@ -23,6 +32,7 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 MAX_STEPS = 5
 
 TOO_LARGE = "The request or a record is too large to analyse."
+NO_BUDGET = "The budget for this work is used up or cannot be checked."
 NO_RECORD = "No record could be read for payment {}."
 
 INSTRUCTIONS = """\
@@ -147,7 +157,14 @@ class _Investigation:
 
 
 class Analyst:
-    def __init__(self, model_client: AsyncOpenAI, model: str, connect_tools: ConnectTools) -> None:
+    def __init__(
+        self,
+        model_client: AsyncOpenAI,
+        model: str,
+        connect_tools: ConnectTools,
+        budget: Budget | None = None,
+    ) -> None:
+        self._budget = budget
         self._client = model_client
         self._model = model
         self._connect = connect_tools
@@ -160,12 +177,13 @@ class Analyst:
         # so an answerable failure is carried out of the block and raised after it.
         failure: AnalystError | None = None
         # The model calls join the caller's trace.
+        task = (trace_headers or {}).get("traceparent", "")[3:35] or uuid.uuid4().hex
         parent = TraceContextTextMapPropagator().extract(trace_headers or {}, otel.Context())
         async with self._connect(trace_headers or {}) as call:
             token = otel.attach(parent)
             try:
                 return await self._loop(
-                    _Investigation(payment_id, call, self._policy), payment_id, question
+                    _Investigation(payment_id, call, self._policy), payment_id, question, task
                 )
             except AnalystError as exc:
                 failure = exc
@@ -173,7 +191,9 @@ class Analyst:
                 otel.detach(token)
         raise failure or AnalystError("The tool session ended early.")
 
-    async def _loop(self, work: _Investigation, payment_id: str, question: str) -> Analysis:
+    async def _loop(
+        self, work: _Investigation, payment_id: str, question: str, task: str
+    ) -> Analysis:
         request = {"role": "user", "content": f"Payment: {payment_id}\nRequest: {question}"}
         items = [
             Item("rules", ({"role": "system", "content": INSTRUCTIONS},), required=True),
@@ -184,7 +204,9 @@ class Analyst:
                 {"type": "function", "function": {"name": "get_payment"}} if step == 0 else "auto"
             )
             try:
-                with model_call(self._policy, items, TOOLS) as model_request:
+                async with model_call(
+                    self._policy, items, TOOLS, budget=self._budget, task=task
+                ) as model_request:
                     messages: Any = model_request.messages
                     response = await self._client.chat.completions.create(
                         model=self._model,
@@ -196,6 +218,8 @@ class Analyst:
                     model_request.answered(response)
             except ContextOverflow:
                 raise AnalystError(TOO_LARGE) from None
+            except BudgetExceeded:
+                raise AnalystError(NO_BUDGET) from None
             choice = response.choices[0].message
             calls = [c for c in choice.tool_calls or [] if c.type == "function"]
             if not calls:

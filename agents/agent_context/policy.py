@@ -10,11 +10,30 @@ from typing import Any, cast
 
 POLICIES = Path(__file__).parent / "policies"
 SCHEMA = "context-policy/1"
-_KEYS = {"schema", "name", "version", "window_tokens", "output_tokens", "sections", "fields"}
+_KEYS = {
+    "schema",
+    "name",
+    "version",
+    "window_tokens",
+    "output_tokens",
+    "sections",
+    "fields",
+    "budget",
+    "compaction",
+}
 
 
 class PolicyError(ValueError):
     """There is no valid policy, so there is no model call."""
+
+
+@dataclass(frozen=True, slots=True)
+class Compaction:
+    enabled: bool
+    keep_recent: int
+    """The last messages are never summarized."""
+    pin_words: frozenset[str]
+    """Lower case. A user's message with one of them is chosen before the others."""
 
 
 @dataclass(frozen=True, slots=True)
@@ -28,6 +47,10 @@ class ContextPolicy:
     """Most tokens per section. A section that is not named does not exist."""
     fields: Mapping[str, frozenset[str]]
     """Per source (a tool, or ``evidence``), the top-level fields a model may see."""
+
+    compaction: Compaction
+    budget_required: bool
+    """True: no model call without a budget that enforces."""
 
     @property
     def input_tokens(self) -> int:
@@ -70,7 +93,21 @@ def parse_policy(raw: object) -> ContextPolicy:
         ):
             raise PolicyError(f"fields.{source} must be a list of names")
         fields[source] = frozenset(cast(list[str], names))
+    if doc["budget"] not in ("measure", "required"):
+        raise PolicyError("budget must be measure or required")
+    compact = _object(doc["compaction"], "compaction")
+    if set(compact) != {"enabled", "keep_recent", "pin_words"}:
+        raise PolicyError("compaction needs enabled, keep_recent and pin_words")
+    words = compact["pin_words"]
+    if not isinstance(compact["enabled"], bool) or not isinstance(words, list):
+        raise PolicyError("compaction.enabled or compaction.pin_words has the wrong type")
     policy = ContextPolicy(
+        compaction=Compaction(
+            enabled=compact["enabled"],
+            keep_recent=_size(compact["keep_recent"], "compaction.keep_recent"),
+            pin_words=frozenset(str(w).lower() for w in cast(list[object], words)),
+        ),
+        budget_required=doc["budget"] == "required",
         name=doc["name"],
         version=_size(doc["version"], "version"),
         window_tokens=_size(doc["window_tokens"], "window_tokens"),

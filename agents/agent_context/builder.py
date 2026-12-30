@@ -49,6 +49,8 @@ class Report:
     limit: int
     shortened: int
     omitted: int
+    reduced: frozenset[str] = frozenset()
+    """Sections where an item was shortened or left out."""
 
     @property
     def total(self) -> int:
@@ -138,6 +140,9 @@ def build(policy: ContextPolicy, items: Sequence[Item], tools: Sequence[Any] = (
         limit=policy.input_tokens,
         shortened=shortened,
         omitted=len(dropped),
+        reduced=frozenset(
+            item.section for i, item in enumerate(items) if chosen.get(i) is not item.messages
+        ),
     )
     # The note was only reserved for when optional items were looked at; required ones may have
     # used the rest.

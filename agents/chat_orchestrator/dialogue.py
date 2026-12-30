@@ -26,6 +26,7 @@ from chat_orchestrator.planner import (
     Ask,
     Continue,
     Delegate,
+    Memo,
     NoAgent,
     OpenQuestion,
     Planner,
@@ -60,6 +61,7 @@ FAILURES = {
     "model_unavailable": "The model that chooses an agent did not answer.",
     "no_valid_choice": "The model did not make a valid choice. Try to rephrase the request.",
     "context_overflow": "This request is too long for the chat. Shorten it or start a new chat.",
+    "budget_exceeded": "The budget for this work is used up or cannot be checked.",
     "approval_required": "This action needs an approval that this chat cannot give.",
     "task_not_allowed": "You may not start this task here.",
     "task_ended": "The authorization of this task has ended. Ask again to start a new one.",
@@ -160,6 +162,7 @@ class Conversation:
     """A2A context per agent, so its tasks in this conversation belong together."""
     asked_about: list[str] = field(default_factory=list[str])
     """The user's earlier messages that belong to the request a question was asked about."""
+    memo: Memo = field(default_factory=Memo)
     stage: Stage | None = None
     """Set while a turn runs."""
     agent: dict[str, str] | None = None
@@ -283,7 +286,9 @@ class Orchestrator:
             text = AUTHORIZED_QUESTION if waiting.grant else waiting.question
             question = OpenQuestion(waiting.alias, text)
         with tracing.step("choose"):
-            decision = await self._planner.decide(_history(chat, self._policy), agents, question)
+            decision = await self._planner.decide(
+                _history(chat, self._policy), agents, question, memo=chat.memo, task=chat.id
+            )
         match decision:
             case Ask(question=text):
                 chat.asked_about.append(chat.messages[-1].text)

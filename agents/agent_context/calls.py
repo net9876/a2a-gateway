@@ -1,20 +1,22 @@
 """One place around every model call: build the request, measure it, record the usage (CTX-007).
 
-Spans and metrics hold sizes, counts and names from the policy file, never content or IDs. This is
-also where a shared budget will reserve and settle (CTX-006); today it only measures.
+Spans and metrics hold sizes, counts and names from the policy file, never content or IDs. Every
+call also reserves and settles its tokens at the budget connection (CTX-006).
 """
 
 from __future__ import annotations
 
 import time
-from collections.abc import Iterator, Sequence
-from contextlib import contextmanager
+import uuid
+from collections.abc import AsyncIterator, Sequence
+from contextlib import asynccontextmanager
 from typing import Any
 
 from opentelemetry import metrics, trace
 from opentelemetry.metrics import Meter
 from opentelemetry.trace import SpanKind, Status, StatusCode
 
+from agent_context.budget import Budget, BudgetExceeded, Unmetered
 from agent_context.builder import Built, ContextOverflow, Item, Message, Report, build
 from agent_context.policy import ContextPolicy
 
@@ -45,6 +47,12 @@ class Instruments:
         self.overflows = meter.create_counter(
             "agent.context.overflows", "{request}", "Requests refused: a mandatory item too large."
         )
+        self.summaries = meter.create_counter(
+            "agent.context.summaries", "{summary}", "Summaries by result."
+        )
+        self.budget = meter.create_counter(
+            "agent.model.budget.refusals", "{request}", "Calls the budget refused."
+        )
         self.usage = histogram(
             "agent.model.token.usage", "{token}", "Tokens the provider reported.", TOKENS
         )
@@ -72,11 +80,18 @@ class ModelCall:
                 self.usage[kind] = value
 
 
-@contextmanager
-def model_call(
-    policy: ContextPolicy, items: Sequence[Item], tools: Sequence[Any] = ()
-) -> Iterator[ModelCall]:
-    """Raises ``ContextOverflow`` before the block runs, so nothing is sent."""
+@asynccontextmanager
+async def model_call(
+    policy: ContextPolicy,
+    items: Sequence[Item],
+    tools: Sequence[Any] = (),
+    *,
+    budget: Budget | None = None,
+    task: str = "",
+) -> AsyncIterator[ModelCall]:
+    """Raises ``ContextOverflow`` or ``BudgetExceeded`` before the block runs, so nothing is sent.
+    ``task`` names the business task at the budget; it is not in any metric."""
+    budget = budget or Unmetered()
     label = {"policy": policy.name}
     with tracer.start_as_current_span(
         "context.model_call",
@@ -105,16 +120,28 @@ def model_call(
                 instruments.items.add(count, {**label, "result": result})
             span.set_attribute(f"context.{result}", count)
         span.set_attribute("context.limit", report.limit)
+        call_id = uuid.uuid4().hex
+        try:
+            if policy.budget_required and not (budget.enforces and task):
+                raise BudgetExceeded("no budget is connected")
+            await budget.reserve(task, call_id, report.total + policy.output_tokens)
+        except BudgetExceeded:
+            instruments.budget.add(1, label)
+            span.set_status(Status(StatusCode.ERROR, "budget_exceeded"))
+            raise
+        started = time.perf_counter()
         outcome = "ok"
         try:
             yield call
-        except Exception as exc:
+        except BaseException as exc:  # a cancelled call is not an answered one
             outcome = "error"
             span.set_status(Status(StatusCode.ERROR, type(exc).__name__))
             raise
         finally:
-            seconds = time.perf_counter() - built
+            seconds = time.perf_counter() - started
             instruments.duration.record(seconds, {**label, "outcome": outcome})
             for kind, tokens in call.usage.items():
                 instruments.usage.record(tokens, {**label, "type": kind})
                 span.set_attribute(f"model.tokens.{kind}", tokens)
+            known = {"input", "output"} <= call.usage.keys()
+            await budget.settle(task, call_id, sum(call.usage.values()) if known else None)

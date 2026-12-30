@@ -120,6 +120,21 @@ sequenceDiagram
 
 **Revocation.** Between two steps of a task, the next agent call and the next tool call are refused ([multi-hop](multi-hop.md)). In the chat there is nothing to withdraw from the model: a result of an authorized task was never among the items.
 
+## Summaries of long history
+
+Off in the policy files here; `"compaction": {"enabled": true, ...}` turns it on. It costs one more model call in a turn where history no longer fits.
+
+1. The builder reports that history was shortened or left out. Without that there is no summary.
+2. The oldest turns, except the last `keep_recent`, go to the model under the policy `chat-summary`, as many as fit in one call. An older summary goes with them.
+3. Code checks the text: not empty, within its size, and no word with a digit (ID, amount, date) that the source does not have. Otherwise it is not used, and the turn goes on without it.
+4. The next requests have the summary instead of the old answers. The user's own messages stay beside it word for word; those with an ID, a number or a word from `pin_words` are chosen first.
+
+The check does not find a sentence whose meaning was turned around. That is why the user's words stay beside the summary, and why a summary cannot start a task: only what was really said counts there. `pin_words` are English here; another language needs its own.
+
+## Budget
+
+`model_call` reserves the estimated input plus the longest answer, and settles with the provider's numbers. If those are unknown, or the call is cancelled, the whole reservation counts. `"budget": "required"` means no model call without a connected budget; `"measure"`, used here, lets calls pass. An implementation provides `Budget` in `agents/agent_context/budget.py`. The shared ledger does not exist yet, so nothing limits tokens today. The chat names its conversation as the task and the payment-hold agent the trace; both must become the root grant when the ledger is connected, or a retry would start a new budget.
+
 ## Measurements
 
 Both agents call the model inside `model_call` (`agents/agent_context/calls.py`). It writes one span, `context.model_call`, in the trace of the turn, and these metrics. Labels are only names from the policy file and fixed words; no content, no IDs.
@@ -131,6 +146,8 @@ Both agents call the model inside `model_call` (`agents/agent_context/calls.py`)
 | `agent.context.build.duration`, `agent.model.call.duration` | `policy`; the second also `outcome` |
 | `agent.context.items` | `policy`, `result` (`shortened`, `omitted`) |
 | `agent.context.overflows` | `policy`, `section` |
+| `agent.context.summaries` | `policy`, `result` (`used`, `rejected`, `failed`, `too_large`) |
+| `agent.model.budget.refusals` | `policy` |
 | `agent.model.token.usage` (from the provider) | `policy`, `type` (`input`, `output`) |
 
 Export is on when `OTEL_EXPORTER_OTLP_ENDPOINT` is set. The dashboard is `observability/grafana/agent-context.json`; cost is tokens times a price typed into it. It has not been opened with live data yet, so the Prometheus names in it are the expected translation.
@@ -157,6 +174,8 @@ So the gain is in correctness and access, not in cost: long chats need more inpu
 | A tool result is larger than its limit | the same; nothing is cut |
 | A field that is not listed | left out and counted, by number, never by value |
 | An old message does not fit | short form, then left out, with a note to the model |
+| A summary fails or is not acceptable | the turn goes on without it |
+| The budget refuses or cannot be asked | `budget_exceeded`; no model call |
 | Database missing (designed) | no saving and no reading back; a running chat goes on in memory |
 
 ## Long-term memory (designed)

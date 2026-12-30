@@ -4,12 +4,20 @@
   "version": 2,
   "window_tokens": 24000,
   "output_tokens": 400,
+  "budget": "measure",
+  "compaction": {
+    "enabled": false,
+    "keep_recent": 6,
+    "pin_words": ["not", "never", "no", "only", "except", "without", "don't", "doesn't", "instead", "correction", "must", "limit"]
+  },
   "sections": {
     "rules": 2000,
     "tools": 3000,
     "agents": 8000,
     "open_question": 1500,
     "request": 6500,
+    "summary": 1500,
+    "pinned": 3000,
     "history": 6000,
     "correction": 3000
   },

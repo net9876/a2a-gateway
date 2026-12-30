@@ -65,13 +65,13 @@ def item(section: str, text: str, **kw: Any) -> Item:
     return Item(section, ({"role": "user", "content": text},), **kw)
 
 
-def test_a_call_is_measured_without_content(measured: Measured) -> None:
+async def test_a_call_is_measured_without_content(measured: Measured) -> None:
     items = [
         item("history", MARKER + "x" * 60_000),
         item("history", MARKER),
         item("request", MARKER, required=True),
     ]
-    with model_call(load_policy("chat"), items) as call:
+    async with model_call(load_policy("chat"), items) as call:
         call.answered(
             SimpleNamespace(usage=SimpleNamespace(prompt_tokens=900, completion_tokens=40))
         )
@@ -90,10 +90,10 @@ def test_a_call_is_measured_without_content(measured: Measured) -> None:
     assert MARKER not in measured.everything()
 
 
-def test_an_overflow_is_counted_and_nothing_is_sent(measured: Measured) -> None:
+async def test_an_overflow_is_counted_and_nothing_is_sent(measured: Measured) -> None:
     sent = False
     with pytest.raises(ContextOverflow):
-        with model_call(
+        async with model_call(
             load_policy("chat"), [item("request", MARKER + "x" * 60_000, required=True)]
         ):
             sent = True
@@ -104,9 +104,9 @@ def test_an_overflow_is_counted_and_nothing_is_sent(measured: Measured) -> None:
     assert MARKER not in measured.everything()
 
 
-def test_a_failed_call_names_the_error_type_only(measured: Measured) -> None:
+async def test_a_failed_call_names_the_error_type_only(measured: Measured) -> None:
     with pytest.raises(ValueError):
-        with model_call(load_policy("chat"), [item("request", "x", required=True)]):
+        async with model_call(load_policy("chat"), [item("request", "x", required=True)]):
             raise ValueError(MARKER)
     [point] = measured.points()["agent.model.call.duration"]
     assert point.attributes["outcome"] == "error"
