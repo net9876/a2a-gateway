@@ -62,6 +62,9 @@ FAILURES = {
     "no_valid_choice": "The model did not make a valid choice. Try to rephrase the request.",
     "context_overflow": "This request is too long for the chat. Shorten it or start a new chat.",
     "budget_exceeded": "The budget for this work is used up or cannot be checked.",
+    "chat_changed": "This chat was continued somewhere else. You now see the latest state. "
+    "Check it before you send your message again.",
+    "interrupted": "The chat restarted before the answer was saved. The agent may have run.",
     "approval_required": "This action needs an approval that this chat cannot give.",
     "task_not_allowed": "You may not start this task here.",
     "task_ended": "The authorization of this task has ended. Ask again to start a new one.",
@@ -163,6 +166,14 @@ class Conversation:
     asked_about: list[str] = field(default_factory=list[str])
     """The user's earlier messages that belong to the request a question was asked about."""
     memo: Memo = field(default_factory=Memo)
+    notes: tuple[str, ...] = field(default=(), repr=False)
+    """Long-term notes of the user for the running turn. Not part of the saved chat."""
+    version: int = 0
+    """Of the saved state; 0 is not saved."""
+    unsure: str = ""
+    """A write whose result is not known."""
+    saving: asyncio.Lock = field(default_factory=asyncio.Lock, repr=False)
+    """One write at a time, so versions follow each other."""
     stage: Stage | None = None
     """Set while a turn runs."""
     agent: dict[str, str] | None = None
@@ -287,7 +298,12 @@ class Orchestrator:
             question = OpenQuestion(waiting.alias, text)
         with tracing.step("choose"):
             decision = await self._planner.decide(
-                _history(chat, self._policy), agents, question, memo=chat.memo, task=chat.id
+                _history(chat, self._policy),
+                agents,
+                question,
+                memo=chat.memo,
+                task=chat.id,
+                notes=chat.notes,
             )
         match decision:
             case Ask(question=text):

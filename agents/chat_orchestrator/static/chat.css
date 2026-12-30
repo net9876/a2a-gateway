@@ -67,3 +67,7 @@ textarea {
   nav button { width: auto; max-width: 180px; margin: 0; flex: none; }
   #user { display: none; }
 }
+dialog { max-width: 32rem; width: calc(100% - 2rem); }
+#notes-list { padding: 0; list-style: none; }
+#notes-list li { margin-bottom: .75rem; overflow-wrap: anywhere; }
+#notes-form { display: grid; gap: .5rem; margin-bottom: .75rem; }

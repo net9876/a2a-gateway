@@ -10,6 +10,12 @@ Environment:
   MODEL_DEPLOYMENT     chat model deployment name
   AZURE_CLIENT_ID      the orchestrator's managed identity (unset: developer sign-in)
   SIGN_IN_TENANT_ID, SIGN_IN_CLIENT_ID   Entra app the users sign in to
+  AGENT_STATE_URL      database for chats (postgresql+asyncpg://... or sqlite+aiosqlite:///...).
+                       Unset: chats live in memory only
+  AGENT_STATE_ENTRA_AUTH=1   sign in to it with AZURE_CLIENT_ID
+  AGENT_STATE_HOURS    how long a chat is kept after its last message (default 24)
+  AGENT_STATE_NOTES=1  long-term notes of the user, kept apart from chats
+  AGENT_STATE_ANSWERS=1      also save answers of agents, except those of authorized tasks
 
 On localhost only:
   CHAT_LOCAL_USER=1        no sign-in
@@ -30,12 +36,22 @@ import time
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
 from contextlib import asynccontextmanager
 from dataclasses import dataclass
+from datetime import timedelta
 from pathlib import Path
 from typing import Any, cast
 from urllib.parse import urlsplit
 
 import httpx
-from agent_context import export
+from agent_context import export, load_policy
+from agent_state import (
+    Conflict,
+    ConversationStore,
+    Full,
+    NoteStore,
+    Owner,
+    Unavailable,
+    make_engine,
+)
 from openai import AsyncOpenAI
 from starlette.applications import Starlette
 from starlette.middleware import Middleware
@@ -45,11 +61,12 @@ from starlette.routing import Mount, Route
 from starlette.staticfiles import StaticFiles
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from chat_orchestrator import dialogue, tracing
+from chat_orchestrator import dialogue, saved, tracing
+from chat_orchestrator import notes as note_rules
 from chat_orchestrator.dialogue import Conversation, Orchestrator
 from chat_orchestrator.gateway import USER_TOKEN, GatewayClient, TokenProvider, user_token
 from chat_orchestrator.planner import Planner
-from chat_orchestrator.sessions import Session, Sessions, TurnLimit
+from chat_orchestrator.sessions import MAX_CHATS, Session, Sessions, TurnLimit
 from chat_orchestrator.sign_in import EntraSignIn, LocalSignIn, SignIn, SignInError
 
 log = logging.getLogger("chat_orchestrator")
@@ -111,6 +128,14 @@ def _error(status: int, code: str) -> JSONResponse:
 Handler = Callable[[Request, Session], Awaitable[Response]]
 
 
+@dataclass(frozen=True, slots=True)
+class Keeping:
+    store: ConversationStore
+    tenant: str
+    save_answers: bool = False
+    notes: NoteStore | None = None
+
+
 class Chat:
     def __init__(
         self,
@@ -119,7 +144,11 @@ class Chat:
         public_url: str,
         *,
         turns_per_hour: int = TURNS_PER_HOUR,
+        keeping: Keeping | None = None,
     ) -> None:
+        self._keeping = keeping
+        self._policy = load_policy("chat")
+        self._note_policy = note_rules.load()
         self._orchestrator = orchestrator
         self._sign_in = sign_in
         self._url = public_url.rstrip("/")
@@ -181,7 +210,9 @@ class Chat:
             return failed
         self._sessions.drop(request.cookies.get(self._session_cookie))
         response = RedirectResponse("/", status_code=303)
-        self._set_cookie(response, self._session_cookie, self._sessions.create(user), None)
+        token = self._sessions.create(user)
+        await self._load(self._sessions.get(token))
+        self._set_cookie(response, self._session_cookie, token, None)
         response.delete_cookie(self._browser_cookie, path="/", secure=self._secure, httponly=True)
         return response
 
@@ -196,7 +227,7 @@ class Chat:
     def _signed_in(self, handler: Handler) -> Callable[[Request], Awaitable[Response]]:
         async def endpoint(request: Request) -> Response:
             # A page of another site can send neither this Origin nor JSON without CORS.
-            if request.method == "POST" and request.headers.get("origin") != self._url:
+            if request.method not in ("GET", "HEAD") and request.headers.get("origin") != self._url:
                 return _error(403, "wrong_origin")
             session = self._sessions.get(request.cookies.get(self._session_cookie))
             if session is None:
@@ -206,7 +237,8 @@ class Chat:
         return endpoint
 
     async def me(self, request: Request, session: Session) -> Response:
-        return JSONResponse({"name": session.user.name})
+        has_notes = self._keeping is not None and self._keeping.notes is not None
+        return JSONResponse({"name": session.user.name, "notes": has_notes})
 
     async def chats(self, request: Request, session: Session) -> Response:
         items = [{"id": c.id, "title": c.title} for c in reversed(session.chats.values())]
@@ -219,6 +251,20 @@ class Chat:
     async def chat(self, request: Request, session: Session) -> Response:
         chat = session.chats.get(request.path_params["id"])
         return JSONResponse(chat.view()) if chat else _error(404, "not_found")
+
+    async def delete(self, request: Request, session: Session) -> Response:
+        chat = session.chats.get(request.path_params["id"])
+        if chat is None:
+            return _error(404, "not_found")
+        if chat.busy:
+            return _error(409, "busy")
+        if self._keeping is not None:
+            try:
+                await self._keeping.store.delete(self._owner(session), chat.id)
+            except Unavailable:
+                return _error(503, "not_deleted")
+        session.chats.pop(chat.id, None)
+        return JSONResponse({"ok": True})
 
     async def send(self, request: Request, session: Session) -> Response:
         chat = session.chats.get(request.path_params["id"])
@@ -248,6 +294,9 @@ class Chat:
             return _error(404, "not_found")
         if chat.failure is None and not chat.busy:
             return _error(409, "nothing_to_retry")
+        if chat.failure is not None and chat.failure.code == "chat_changed":
+            chat.failure = None  # the user has seen it; there is no turn to repeat
+            return JSONResponse(chat.view(), status_code=202)
         return self._start(chat, session, lambda: None)
 
     def _start(self, chat: Conversation, session: Session, prepare: Callable[[], None]) -> Response:
@@ -261,14 +310,143 @@ class Chat:
             return _error(429, "too_many_turns")
         prepare()
         chat.stage = "finding"
-        task = asyncio.create_task(self._run(chat, session.user.token))
+        task = asyncio.create_task(self._run(chat, session))
         self._running.add(task)
         task.add_done_callback(self._running.discard)
         return JSONResponse(chat.view(), status_code=202)
 
-    async def _run(self, chat: Conversation, token: str | None) -> None:
-        USER_TOKEN.set(token)  # this task only: turns of other users have their own
-        await self._orchestrator.run(chat)
+    async def _run(self, chat: Conversation, session: Session) -> None:
+        USER_TOKEN.set(session.user.token)  # this task only: turns of other users have their own
+        # Saved before the turn too: if the chat was continued elsewhere, no agent is called.
+        if not await self._save(chat, session, before_turn=True):
+            return
+        chat.notes = await self._notes_for_model(session)
+        try:
+            await self._orchestrator.run(chat)
+        finally:
+            # Also when the app stops: a cancelled turn still writes what it has.
+            last = asyncio.create_task(self._save(chat, session, before_turn=False))
+            try:
+                await asyncio.shield(last)
+            except asyncio.CancelledError:
+                await last
+                raise
+
+    # ---- saved state ---------------------------------------------------------------------
+
+    def _owner(self, session: Session) -> Owner:
+        assert self._keeping is not None
+        return Owner(self._keeping.tenant, session.user.id)
+
+    async def _load(self, session: Session | None) -> None:
+        if self._keeping is None or session is None:
+            return
+        try:
+            found = await self._keeping.store.load(self._owner(session), MAX_CHATS)
+        except Unavailable as exc:
+            log.error("chats could not be read: %s", exc)
+            return
+        for s in found:
+            try:
+                session.chats[s.id] = saved.restore(s.id, s.version, s.state)
+            except (ValueError, KeyError, TypeError):
+                log.error("a saved chat could not be read")
+
+    async def _save(self, chat: Conversation, session: Session, *, before_turn: bool) -> bool:
+        """False when somebody else changed the chat; it then has the saved state. Without the
+        database the chat goes on in memory."""
+        if self._keeping is None:
+            return True
+        async with chat.saving:
+            return await self._write(self._keeping, chat, session, before_turn)
+
+    async def _write(
+        self, keeping: Keeping, chat: Conversation, session: Session, before_turn: bool
+    ) -> bool:
+        write = secrets.token_hex(16)
+        state = saved.dump(chat, self._policy, save_answers=keeping.save_answers)
+        store, owner = keeping.store, self._owner(session)
+        try:
+            chat.version = await store.save(
+                owner, chat.id, state, version=chat.version, write=write, unsure=chat.unsure
+            )
+            chat.unsure = ""
+            return True
+        except Unavailable as exc:
+            chat.unsure = write
+            log.error("a chat could not be saved: %s", exc)
+            return True
+        except Conflict:
+            if chat.busy and not before_turn:
+                return False  # the next turn has begun; its own first write finds the conflict
+        latest = None
+        try:
+            if found := await store.get(owner, chat.id):
+                latest = saved.restore(found.id, found.version, found.state)
+        except (Unavailable, ValueError, KeyError, TypeError):
+            log.error("the latest state of a chat could not be read")
+        if latest is None:
+            session.chats.pop(chat.id, None)  # deleted elsewhere, or not readable
+            latest = Conversation(id=chat.id)
+        for name in ("messages", "waiting_for_user", "unfinished", "contexts", "asked_about"):
+            setattr(chat, name, getattr(latest, name))
+        chat.memo, chat.version, chat.unsure = latest.memo, latest.version, ""
+        chat.failure = dialogue.Failure("chat_changed", "again", "")
+        chat.stage = None
+        return False
+
+    # ---- long-term notes -------------------------------------------------------------------
+
+    async def _notes_for_model(self, session: Session) -> tuple[str, ...]:
+        """Read again for every turn, so a deleted or expired note is not used any more."""
+        if self._keeping is None or self._keeping.notes is None:
+            return ()
+        try:
+            found = await self._keeping.notes.list(self._owner(session))
+        except Unavailable as exc:
+            log.error("notes could not be read: %s", exc)
+            return ()
+        return tuple(n.text for n in found if n.sensitivity in self._note_policy.to_model)
+
+    async def notes(self, request: Request, session: Session) -> Response:
+        """The user's own form is the only way in: no model and no chat message writes a note."""
+        if self._keeping is None or self._keeping.notes is None:
+            return _error(404, "not_found")
+        store, owner = self._keeping.notes, self._owner(session)
+        try:
+            if request.method == "DELETE":
+                await store.delete(owner, request.path_params["id"])
+            elif request.method == "POST":
+                body = await _json(request)
+                id, text, kind = body.get("id"), body.get("text"), body.get("sensitivity")
+                if not isinstance(id, str) or not _MESSAGE_ID.match(id):
+                    return _error(400, "invalid_note")
+                if not isinstance(text, str) or not isinstance(kind, str):
+                    return _error(400, "invalid_note")
+                if code := self._note_policy.refusal(text.strip(), kind):
+                    return _error(400, code)
+                await store.add(owner, id, text.strip(), source="user", sensitivity=kind)
+            found = await store.list(owner)
+        except Full:
+            return _error(409, "too_many_notes")
+        except (Conflict, Unavailable) as exc:
+            log.error("notes: %s", type(exc).__name__)
+            return _error(503, "notes_unavailable")
+        return JSONResponse(
+            {
+                "notes": [
+                    {
+                        "id": n.id,
+                        "text": n.text,
+                        "source": n.source,
+                        "sensitivity": n.sensitivity,
+                        "created": n.created.isoformat(),
+                        "expires": n.expires.isoformat(),
+                    }
+                    for n in found
+                ]
+            }
+        )
 
     # ---- app -----------------------------------------------------------------------------
 
@@ -304,8 +482,11 @@ class Chat:
                 Route("/api/chats", s(self.chats), methods=["GET"]),
                 Route("/api/chats", s(self.new_chat), methods=["POST"]),
                 Route("/api/chats/{id}", s(self.chat), methods=["GET"]),
+                Route("/api/chats/{id}", s(self.delete), methods=["DELETE"]),
                 Route("/api/chats/{id}/messages", s(self.send), methods=["POST"]),
                 Route("/api/chats/{id}/retry", s(self.retry), methods=["POST"]),
+                Route("/api/notes", s(self.notes), methods=["GET", "POST"]),
+                Route("/api/notes/{id}", s(self.notes), methods=["DELETE"]),
                 Mount("/static", StaticFiles(directory=STATIC)),
             ],
             middleware=[Middleware(SecurityHeaders)],
@@ -391,15 +572,32 @@ def app_from_env(env: Mapping[str, str]) -> Starlette:
         max_retries=1,
     )
     flush = export.configure()
+    engine = make_engine(env["AGENT_STATE_URL"], env) if env.get("AGENT_STATE_URL") else None
+    keeping = None
+    if engine is not None:
+        hours = float(env.get("AGENT_STATE_HOURS") or 24)
+        if hours <= 0:
+            raise ValueError("AGENT_STATE_HOURS must be positive")
+        rules = note_rules.load()
+        keeping = Keeping(
+            ConversationStore(engine, timedelta(hours=hours)),
+            env.get("SIGN_IN_TENANT_ID") or "local",
+            env.get("AGENT_STATE_ANSWERS") == "1",
+            NoteStore(engine, rules.retention, rules.max_notes)
+            if env.get("AGENT_STATE_NOTES") == "1"
+            else None,
+        )
 
     async def on_stop() -> None:
         await http.aclose()
         await model.close()
+        if engine is not None:
+            await engine.dispose()
         if flush is not None:
             await asyncio.to_thread(flush)
 
     planner = Planner(model, env["MODEL_DEPLOYMENT"])
-    return Chat(Orchestrator(gateway, planner), sign_in, public_url).app(on_stop)
+    return Chat(Orchestrator(gateway, planner), sign_in, public_url, keeping=keeping).app(on_stop)
 
 
 def main() -> None:

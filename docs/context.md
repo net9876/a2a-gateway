@@ -1,6 +1,6 @@
 # Context of the agents
 
-What a model gets to see, who decides it, and what is kept. Decision: [ADR 0017](adr/0017-context-for-agents.md) (proposed). This page marks what is only designed.
+What a model gets to see, who decides it, and what is kept. Decision: [ADR 0017](adr/0017-context-for-agents.md) (proposed).
 
 Built: the library `agents/agent_context`, its use in the chat and the payment-hold agent, and the policy files in `agents/agent_context/policies/`. Designed only: everything marked so below, and the connection to a shared budget.
 
@@ -58,7 +58,8 @@ An ID says which thing is meant. It never says who may have it.
 | ID | Made by | Lives | Names |
 | --- | --- | --- | --- |
 | Session | chat, random cookie | 8 hours or the user's token, if shorter | a signed-in browser |
-| Conversation | chat | with the session (designed: 24 hours) | one chat |
+| Long-term notes | chat | 90 days, by policy | one user |
+| Conversation | chat | with the session, or 24 hours after the last message with saved state | one chat |
 | A2A `contextId` | agent | in the agent's memory | related tasks at one agent |
 | A2A `taskId` | agent | in the agent's memory | one piece of work at one agent |
 | Root grant | A2A Gateway database | minutes | one authorized business task |
@@ -103,7 +104,7 @@ sequenceDiagram
     A->>M: next step
 ```
 
-**Restart (designed, not built)**
+**Restart**
 
 ```mermaid
 sequenceDiagram
@@ -130,6 +131,25 @@ Off in the policy files here; `"compaction": {"enabled": true, ...}` turns it on
 4. The next requests have the summary instead of the old answers. The user's own messages stay beside it word for word; those with an ID, a number or a word from `pin_words` are chosen first.
 
 The check does not find a sentence whose meaning was turned around. That is why the user's words stay beside the summary, and why a summary cannot start a task: only what was really said counts there. `pin_words` are English here; another language needs its own.
+
+## Saved state
+
+Off without `AGENT_STATE_URL`. The code is `agents/agent_state` (the store) and `agents/chat_orchestrator/saved.py` (what is written).
+
+| Saved | Not saved |
+| --- | --- |
+| the user's messages as written | text and evidence from agents, unless `AGENT_STATE_ANSWERS=1` |
+| questions and notes of the chat itself | a summary, unless answers are saved: it may repeat them |
+| which messages are the goal, the limits and finished work | the content of an authorized task, in any setting |
+| references: agent, task ID, trace ID, task type and resource | grants and tokens, in any setting |
+
+- **Owner.** Every statement names the tenant and user of the sign-in. A chat ID alone finds nothing.
+- **Version.** Each write names the version it read. A chat continued elsewhere is a conflict, found before an agent is called. Repeating a write changes nothing.
+- **Expiry.** `AGENT_STATE_HOURS`, 24 by default, after the last message. Expired rows are deleted when anybody signs in, so without sign-ins they stay longer. "Delete chat" on the page (`DELETE /api/chats/{id}`) removes one at once.
+- **Set-up.** `python -m agent_state.migrate` creates the table. It has its own version table, so it can share a database, but a separate database with its own identity is better. `AGENT_STATE_ENTRA_AUTH=1` signs in with the app's identity.
+- **Rollback.** Unset `AGENT_STATE_URL`: chats are in memory again, and rows stay until they are deleted.
+
+The user's own messages are stored as typed. A card number or password in one is stored too, until it expires.
 
 ## Budget
 
@@ -176,8 +196,17 @@ So the gain is in correctness and access, not in cost: long chats need more inpu
 | An old message does not fit | short form, then left out, with a note to the model |
 | A summary fails or is not acceptable | the turn goes on without it |
 | The budget refuses or cannot be asked | `budget_exceeded`; no model call |
-| Database missing (designed) | no saving and no reading back; a running chat goes on in memory |
+| Database missing | no saving and no reading back; a running chat goes on in memory. Deleting fails with an error |
+| A chat was continued in another window | the later turn does not start; the page shows the latest state |
+| The app stopped during a turn | the chat says so; repeating is the user's choice, because the agent may have run |
 
-## Long-term memory (designed)
+## Long-term notes
 
-Only what the user asked to be remembered. Each entry has its source, date, sensitivity and expiry. Never a payment, a permission or an approval. The user can read and delete it. An entry is data to the model, never a rule.
+Off without `AGENT_STATE_NOTES=1` (and `AGENT_STATE_URL`). The user writes a note in its own form on the chat page. Nothing else writes one: no model, no agent and no chat message.
+
+- Each note has its source, date, sensitivity and expiry. The user sees and deletes notes on the same page.
+- `private` notes are shown to the user only. Which kinds reach the model is `to_model` in `agents/chat_orchestrator/notes-policy.json`, next to the days, the number and length of notes and the refused words.
+- Refused: anything with a number or an ID, and words for payments, approvals, permissions and passwords. The word list is English and only helps the user. The protection is elsewhere: a note is data in the user's role, its numbers are not facts for a task, and the gateway checks a grant against the user's own message.
+- Notes are read again for every turn, so a deleted note is not used in the next one. What the assistant already said with its help stays in that chat.
+- A normal note can reach an agent, when the model puts it into a task.
+- Old notes are left out first when section `memory` is full. Without the database a turn runs without notes.

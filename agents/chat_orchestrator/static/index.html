@@ -11,6 +11,8 @@
 <header>
   <h1>Agent chat</h1>
   <span id="user"></span>
+  <button id="notes-open" type="button" hidden>Notes</button>
+  <button id="delete" type="button" hidden>Delete chat</button>
   <button id="new" type="button" hidden>New chat</button>
   <button id="logout" type="button" hidden>Sign out</button>
 </header>
@@ -31,6 +33,19 @@
     </form>
   </main>
 </div>
+<dialog id="notes" aria-labelledby="notes-title">
+  <h2 id="notes-title">Notes to keep</h2>
+  <p>Used in all your chats until they expire. Do not write payments, numbers, approvals or passwords here.</p>
+  <ul id="notes-list"></ul>
+  <form id="notes-form">
+    <label for="note">New note</label>
+    <textarea id="note" rows="2" maxlength="300" required></textarea>
+    <label><input type="checkbox" id="note-private"> Private: only I see it, the assistant does not</label>
+    <button class="primary">Keep</button>
+  </form>
+  <div id="notes-status" role="status"></div>
+  <button id="notes-close" type="button">Close</button>
+</dialog>
 <script src="/static/chat.js"></script>
 </body>
 </html>

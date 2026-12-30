@@ -1,0 +1,8 @@
+{
+  "schema": "notes-policy/1",
+  "days": 90,
+  "max_notes": 20,
+  "max_chars": 300,
+  "to_model": ["normal"],
+  "refuse_words": ["approve", "approved", "approval", "authorize", "authorized", "authorise", "authorised", "permission", "permit", "permitted", "allow", "allowed", "grant", "granted", "consent", "release", "refund", "transfer", "pay", "payment", "payments", "password", "secret", "token", "pin"]
+}

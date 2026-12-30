@@ -13,6 +13,7 @@ RUN useradd --uid 10001 --create-home chat
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
 COPY agents/agent_context /app/agent_context
+COPY agents/agent_state /app/agent_state
 COPY agents/chat_orchestrator /app/chat_orchestrator
 ENV PATH="/app/.venv/bin:$PATH" PYTHONUNBUFFERED=1 OTEL_INSTRUMENTATION_A2A_SDK_ENABLED=false
 USER 10001
