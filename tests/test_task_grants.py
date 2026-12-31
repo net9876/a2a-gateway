@@ -985,6 +985,9 @@ class Proposes:
     def __init__(self, resource: str = "PAY-1042") -> None:
         self.choice = Start(LEAD, "Review the hold on PAY-1042.", TASK, "payment", resource)
 
+    def wake(self) -> None:
+        """Nothing to start."""
+
     async def decide(self, *_: Any, **__: Any) -> Any:
         return self.choice
 
