@@ -269,6 +269,9 @@ class Planner:
         self._models = Models(client, model, gateway=gateway, budget=budget)
         self._policy = load_policy("chat")
 
+    def wake(self) -> None:
+        self._models.wake()
+
     async def decide(
         self,
         conversation: Sequence[Said],

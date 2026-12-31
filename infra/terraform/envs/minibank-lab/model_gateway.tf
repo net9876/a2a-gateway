@@ -336,10 +336,12 @@ resource "azurerm_container_app" "models" {
         port      = 8080
         path      = "/healthz"
       }
-      readiness_probe {
-        transport = "HTTP"
-        port      = 8080
-        path      = "/healthz"
+      readiness_probe { # one success is enough: the default of three costs 20 s at each start
+        transport               = "HTTP"
+        port                    = 8080
+        path                    = "/healthz"
+        interval_seconds        = 5
+        success_count_threshold = 1
       }
     }
   }
