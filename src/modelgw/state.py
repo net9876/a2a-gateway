@@ -8,11 +8,12 @@ from __future__ import annotations
 
 import hashlib
 import logging
+from dataclasses import dataclass
 from datetime import timedelta
 from typing import Protocol
 
 import anyio
-from sqlalchemy import delete
+from sqlalchemy import delete, update
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.ext.asyncio import AsyncEngine
 
@@ -22,6 +23,20 @@ from modelgw.store import models as m
 from modelgw.store import registry as store
 
 log = logging.getLogger(__name__)
+
+
+@dataclass(frozen=True, slots=True)
+class Decision:
+    """An answer its caller may still call not good enough (ADR 0020)."""
+
+    id: str
+    owner: str
+    profile: str
+    tier: int
+
+
+def owner_of(principal_key: str) -> str:
+    return hashlib.sha256(principal_key.encode()).hexdigest()
 
 
 def dispatch_key(principal_key: str, key: str) -> str:
@@ -39,6 +54,16 @@ class State(Protocol):
         """Record a key. False if it was there already."""
         ...
 
+    async def remember(self, decision: Decision) -> None: ...
+
+    async def recall(self, id: str, owner: str) -> Decision | None:
+        """None also for another caller's decision and for one that was used."""
+        ...
+
+    async def use(self, decision: Decision) -> bool:
+        """Once. False if somebody was faster."""
+        ...
+
     async def block(self, deployment: str, reason: str) -> None:
         """Stop a deployment on all replicas until an administrator lifts it (MGW-014)."""
         ...
@@ -48,6 +73,7 @@ class MemoryState:
     def __init__(self, registry: ModelRegistry) -> None:
         self._registry = registry
         self._keys: set[str] = set()
+        self._decisions: dict[str, Decision] = {}
 
     @property
     def registry(self) -> ModelRegistry:
@@ -58,6 +84,16 @@ class MemoryState:
             return False
         self._keys.add(key)
         return True
+
+    async def remember(self, decision: Decision) -> None:
+        self._decisions[decision.id] = decision
+
+    async def recall(self, id: str, owner: str) -> Decision | None:
+        found = self._decisions.get(id)
+        return found if found is not None and found.owner == owner else None
+
+    async def use(self, decision: Decision) -> bool:
+        return self._decisions.pop(decision.id, None) is not None
 
     async def block(self, deployment: str, reason: str) -> None:
         stopped = self._registry.suspended | {("deployment", deployment)}
@@ -106,6 +142,7 @@ class SqlState:
         async with transaction(self.sessions) as session:
             old = m.utcnow() - self._retention
             await session.execute(delete(m.Dispatch).where(m.Dispatch.created_at < old))
+            await session.execute(delete(m.Decision).where(m.Decision.created_at < old))
 
     async def first_use(self, key: str) -> bool:
         try:
@@ -114,6 +151,34 @@ class SqlState:
         except IntegrityError:
             return False
         return True
+
+    async def remember(self, decision: Decision) -> None:
+        async with transaction(self.sessions) as session:
+            session.add(
+                m.Decision(
+                    id=decision.id,
+                    owner=decision.owner,
+                    profile=decision.profile,
+                    tier=decision.tier,
+                )
+            )
+
+    async def recall(self, id: str, owner: str) -> Decision | None:
+        async with self.sessions() as session:
+            row = await session.get(m.Decision, id)
+        if row is None or row.used or row.owner != owner:
+            return None
+        return Decision(row.id, row.owner, row.profile, row.tier)
+
+    async def use(self, decision: Decision) -> bool:
+        change = (
+            update(m.Decision)
+            .where(m.Decision.id == decision.id, m.Decision.used.is_(False))
+            .values(used=True)
+            .returning(m.Decision.id)
+        )
+        async with transaction(self.sessions) as session:
+            return (await session.execute(change)).first() is not None
 
     async def block(self, deployment: str, reason: str) -> None:
         snapshot = self._snapshot

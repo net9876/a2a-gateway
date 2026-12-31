@@ -17,6 +17,30 @@ from a2agw.identity.principal import Principal
 audit_log = logging.getLogger("modelgw.audit")
 
 
+Billed = Literal["yes", "no", "unknown"]
+
+
+@dataclass(slots=True)
+class Attempt:
+    """One call to a provider."""
+
+    why: str
+    """first, fallback, downgrade or step_up."""
+    deployment: str
+    model: str
+    price: str
+    price_version: int
+    billed: Billed = "unknown"
+    """Whether the provider will charge it. Unknown until it says otherwise, also if we are cut
+    off."""
+    usage: dict[str, int] | None = None
+    cost_micro_usd: int | None = None
+    provider_error: str | None = None
+    check: str | None = None
+    """What is wrong with the form of the answer."""
+    duration_ms: float | None = None
+
+
 @dataclass(slots=True)
 class ModelEvent:
     event: str
@@ -45,8 +69,11 @@ class ModelEvent:
     price_version: int | None = None
     usage: dict[str, int] | None = None
     cost_micro_usd: int | None = None
-    billed: Literal["yes", "no", "unknown"] | None = None
-    """Whether the provider will charge this call."""
+    """All attempts together. None if it is not known."""
+    billed: Billed | None = None
+    attempts: list[Attempt] = field(default_factory=list[Attempt])
+    """The fields above are those of the answer, or of the last attempt if there was none."""
+    escalated_from: str | None = None
     finish_reason: str | None = None
     stream: bool | None = None
     inputs: int | None = None
@@ -63,8 +90,21 @@ class ModelEvent:
         self.user_id = principal.user_id
         self.tenant_id = principal.tenant_id if principal.user_id else None
 
+    def show(self, a: Attempt) -> None:
+        self.deployment, self.model = a.deployment, a.model
+        self.price, self.price_version = a.price, a.price_version
+        self.usage, self.provider_error = a.usage, a.provider_error
+        billed = {x.billed for x in self.attempts}
+        self.billed = "unknown" if "unknown" in billed else "yes" if "yes" in billed else "no"
+        costs = [x.cost_micro_usd or 0 for x in self.attempts if x.billed == "yes"]
+        self.cost_micro_usd = sum(costs) if self.billed == "yes" else None
+
     def to_json(self) -> str:
-        return canonical_json({k: v for k, v in asdict(self).items() if v is not None})
+        d = {k: v for k, v in asdict(self).items() if v is not None}
+        d["attempts"] = [{k: v for k, v in a.items() if v is not None} for a in d["attempts"]]
+        if len(self.attempts) < 2:  # nothing that is not said already
+            del d["attempts"]
+        return canonical_json(d)
 
 
 Sink = Callable[[ModelEvent], None]

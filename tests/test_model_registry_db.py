@@ -23,7 +23,15 @@ from modelgw.store import db
 from modelgw.store import registry as store
 from tests.test_model_registry import LAB, SAMPLES, TODAY
 
-TABLES = ["dispatch", "manifest", "suspension", "admin_audit", "registry_state", "alembic_version"]
+TABLES = [
+    "decision",
+    "dispatch",
+    "manifest",
+    "suspension",
+    "admin_audit",
+    "registry_state",
+    "alembic_version",
+]
 
 
 @pytest.fixture

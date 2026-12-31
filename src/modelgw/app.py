@@ -28,6 +28,7 @@ from modelgw.admin import admin_routes
 from modelgw.audit import Sink, log_sink
 from modelgw.config import Settings
 from modelgw.errors import GatewayError
+from modelgw.limits import Limits
 from modelgw.providers.azure_openai import AzureOpenAI, entra_token
 from modelgw.providers.base import Adapter
 from modelgw.registry.manifests import ModelRegistry, load_registry
@@ -194,6 +195,7 @@ def create_app(
         adapters=adapters,
         endpoints=settings.endpoints,
         audit=audit,
+        limits=Limits(failures=settings.circuit_failures, open_seconds=settings.circuit_seconds),
     )
 
     def guarded(
