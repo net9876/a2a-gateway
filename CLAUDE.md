@@ -27,6 +27,7 @@ A2AGW_TEST_OPA_URL=http://localhost:8181 uv run pytest tests/test_policy.py   # 
 uv run python scripts/e2e_user_identity.py --mcp-gateway ../mcp-gateway   # user identity through both gateways (docs/user-identity.md)
 uv run python scripts/e2e_multi_hop.py --mcp-gateway ../mcp-gateway   # one task across three agents (docs/multi-hop.md)
 uv run a2agw grants show|revoke <id>   # one task's grant tree
+uv run python scripts/evaluate_routing.py [--check]   # routing strategies on labelled cases, simulated (evals/minibank)
 uv run python scripts/load_test.py   # gateway overhead, about a minute (docs/load-test.md)
 PYTHONPATH=agents AGENT_STATE_URL=… uv run python -m agent_state.migrate   # tables for saved chats (docs/context.md)
 uv run python scripts/compare_context.py   # model requests before and after the Context Builder, no cost (docs/context.md)
