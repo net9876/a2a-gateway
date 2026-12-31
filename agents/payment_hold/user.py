@@ -17,6 +17,7 @@ from contextlib import asynccontextmanager
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from typing import Any
+from weakref import WeakKeyDictionary
 
 import httpx2
 import jwt
@@ -181,6 +182,22 @@ def user_tools(
             yield tool_caller(client, names)
 
     return connect
+
+
+def user_model_token(exchange: Exchange) -> Callable[[], Awaitable[str]]:
+    """The user's token for the Model Gateway: exchanged once per analysis, for its user only.
+    Without a user there is no token, and never the agent's own (ADR 0015)."""
+    known: WeakKeyDictionary[Caller, str] = WeakKeyDictionary()
+
+    async def token() -> str:
+        caller = ACTING_FOR.get()
+        if caller is None:
+            raise ExchangeFailed("no user for this analysis")
+        if caller not in known:
+            known[caller] = await exchange(caller.token)
+        return known[caller]
+
+    return token
 
 
 def entra_exchange(

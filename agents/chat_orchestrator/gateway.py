@@ -27,6 +27,7 @@ Sent = Literal["no", "unknown", "yes"]
 
 # The user's gateway token for the turn that is running, set by the server from the session.
 USER_TOKEN: ContextVar[str | None] = ContextVar("chat_user_token", default=None)
+MODEL_TOKEN: ContextVar[str | None] = ContextVar("chat_model_token", default=None)
 
 
 async def user_token() -> str:
@@ -34,6 +35,14 @@ async def user_token() -> str:
     token = USER_TOKEN.get()
     if token is None:
         raise RuntimeError("no user token for this turn")
+    return token
+
+
+async def model_token() -> str:
+    """The same for the Model Gateway (ADR 0018)."""
+    token = MODEL_TOKEN.get()
+    if token is None:
+        raise RuntimeError("no user token for the model gateway in this turn")
     return token
 
 

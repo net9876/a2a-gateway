@@ -1,6 +1,6 @@
 # Model Gateway
 
-Status, 2026-12-30: the registry and the service with static profiles are written (steps G2 to G7 of the plan). **Nothing is deployed, and no agent uses it.** Decisions: ADR [0018](adr/0018-model-gateway-service.md) (service), [0019](adr/0019-model-registry.md) (registry), [0020](adr/0020-model-routing-and-budget.md) (routing and budget). Collab task `01MB2D9YF4YQKRGSGMY9395QJB`.
+Status, 2026-12-30: the registry and the service are written, and both agents can use it (steps G2 to G8 of the plan). **Nothing is deployed, and it is switched off in the agents.** Decisions: ADR [0018](adr/0018-model-gateway-service.md) (service), [0019](adr/0019-model-registry.md) (registry), [0020](adr/0020-model-routing-and-budget.md) (routing and budget). Collab task `01MB2D9YF4YQKRGSGMY9395QJB`.
 
 An agent asks for a kind of model. The Model Gateway decides which approved deployment answers, calls it with its own identity, and records what was used. It runs no tools and keeps no content.
 
@@ -144,6 +144,24 @@ Not there yet: latency as a rule, because nobody has measured it (G9).
 | service stops in the middle | stays open; the ledger has to end it |
 
 Paying are the caller, the user, and the task if there is a grant. All must have enough, or nothing is reserved. With `budget: measure` the ledger only takes notes and never stops a call.
+
+### Agents
+
+Two agents call a model: the chat and the payment-hold analyst. Settings of an agent:
+
+| Setting | Meaning |
+|---|---|
+| `MODEL_GATEWAY_URL` | switches it on. Unset: everything works as before |
+| `MODEL_GATEWAY_SCOPE` | `…/Models.Access` for an agent that works for a user, `…/.default` for one that works as itself. The wrong kind stops the agent at start |
+| `MODEL_PROFILE` | the profile; `standard` if unset |
+
+- `MODEL_ENDPOINT`, `MODEL_DEPLOYMENT` or `MODEL_API_KEY` next to it stop the agent at start: there is no way around the gateway.
+- **Whose token.** The payment-hold agent exchanges its user's token (on-behalf-of), once per analysis. The chat gets a second token at sign-in. Entra gives one sign-in a token for one API only, so the chat then also asks for `offline_access`, uses the refresh token once, right away, and drops it. Nothing falls back to the agent's own identity.
+- **No retry by the agent,** and a new `Idempotency-Key` for every call. The gateway repeats what can be repeated.
+- **Money is reserved in one place.** The agent's own budget connection cannot be combined with the gateway. A context policy with `budget: required` therefore refuses calls in this mode, until the ledger exists.
+- **The chat sends no grant.** It chooses an agent before there is a task, and a revoked task must not silence the chat. The payment-hold agent has none either; its delegation header only limits tools.
+
+The agents' own tests run in CI a second time with the real service in between (`A2AGW_TEST_MODEL_GATEWAY=1`).
 
 ## Sequences
 
