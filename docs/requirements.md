@@ -184,6 +184,33 @@ Design: ADR 0017, `docs/context.md`. For agents in this repository that call a m
 | CTX-008 | A model-written summary is used only after a check by code, never replaces the user's own IDs, corrections and limits, never contains results of authorized tasks, and never grants anything. | S |
 | CTX-007 | Sizes per section, omissions and failures are measured without content and without IDs in metric labels. | S |
 
+### 4.11 Model Gateway (MGW)
+
+Design: ADR 0018 to 0020, `docs/model-gateway.md`. A service of its own next to the A2A Gateway. Planned, not built.
+
+| ID | Requirement | Prio |
+| --- | --- | --- |
+| MGW-001 | Agents name a profile. Deployments, endpoints and credentials cannot be named in a request and are not told to callers. | S |
+| MGW-002 | Every request is authenticated for the Model Gateway's own audience. A caller that acts for users is refused without a user. User, task, branch and grant come only from verified tokens. | S |
+| MGW-003 | A versioned contract with typed errors; unknown fields are refused. Tool definitions, calls, IDs and results pass unchanged; the service never runs a tool. | S |
+| MGW-004 | No message content, tool arguments or tokens in logs, audit, spans, metrics or errors. | S |
+| MGW-005 | Fail closed: without a registry, an answer about a presented grant, or a required budget, no provider is called. | S |
+| MGW-006 | In gateway mode an agent has no other path to a model. | S |
+| MGW-010 | Models, prices, deployments and profiles are separate, versioned, schema-checked manifests. Approval is a merged pull request. No credentials or addresses in them. | S |
+| MGW-011 | Applying the registry is atomic, idempotent, ordered by release and audited with before and after. | S |
+| MGW-012 | Only `approved` deployments with a valid evaluation, before the model's retirement, are eligible. | S |
+| MGW-013 | A deployment, model, profile or caller can be suspended at once on all replicas. | S |
+| MGW-014 | A model or version other than the registered one is detected and blocks the deployment. Health never approves anything. | S |
+| MGW-015 | An embedding profile pins model, version and dimensions; a change is a new vector space. | S |
+| MGW-020 | Candidates are filtered by caller, task, data class, residency, state, capability, context size, quota, health and budget before ranking. The same input and state give the same choice, with reason codes. | S |
+| MGW-021 | Every attempt is checked again. Attempts, time and cost per request are bounded. | S |
+| MGW-022 | A quality step up and a provider fallback are separate and counted apart. A weaker model is never used without the profile allowing it and the answer saying so. | S |
+| MGW-023 | Nothing is sent again after the first byte of a stream, or for an `Idempotency-Key` seen before. | S |
+| MGW-024 | No eligible deployment gives a typed refusal. | S |
+| MGW-025 | Each attempt reserves its highest possible cost before the call and settles once. An unknown outcome counts as fully spent. Only the gateway charges. | S |
+| MGW-026 | The real request is counted with the model's tokenizer. It is never cut; `context_overflow` names the limit. | S |
+| MGW-027 | Routing by meaning or by learning runs only in offline evaluation. | S |
+
 ## 5. Non-functional requirements
 
 | ID | Requirement | Prio |

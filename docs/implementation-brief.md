@@ -86,6 +86,8 @@ After M5: a chat orchestrator as a caller that discovers agents (ADR 0013, REG-0
 
 With it: verified cards in the registry, description and skills in `GET /agents`, and background card checks (ADR 0014, REG-009). Operations: `docs/agent-cards.md`.
 
+Next: the Model Gateway (ADR 0018 to 0020, MGW-001 to MGW-027). Its ordered pull requests G1 to G10 are in `docs/model-gateway.md`.
+
 ## 3. Reuse from MCP Gateway
 
 | MCP Gateway | Reuse here |
