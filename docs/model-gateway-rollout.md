@@ -1,6 +1,6 @@
 # Model Gateway: rollout in the lab
 
-Status on 2026-12-30: **nothing of this is in Azure.** The code, the image and the Terraform exist; every switch is off. Each numbered step below needs the owner's approval first.
+Status on 2026-12-31: **steps 1 to 4 are done.** The service runs in the lab and `payment-hold` asks it; the other agents and the chat still ask their model endpoint. The owner approved steps 1 to 6; step 7 needs its own approval. Result: [below](#in-azure-2026-12-31).
 
 | Switch | Where | Off means |
 |---|---|---|
@@ -20,7 +20,7 @@ Status on 2026-12-30: **nothing of this is in Azure.** The code, the image and t
 
 **Cost.** No resource has a fixed monthly price. Pay per use: container seconds while it is awake, log lines, and the model tokens the agents use today already. The database shares the server that runs anyway.
 
-**Waiting.** It scales to zero. The first call after a pause also waits for its start, up to a minute; the agents then wait 90 seconds (`MODEL_GATEWAY_SECONDS`).
+**Waiting.** It scales to zero. The first call after a pause also waits for its start: 77 s measured, 30 s of it after the program was up, because Azure wants three good readiness checks by default (now one). The agents wait 90 seconds (`MODEL_GATEWAY_SECONDS`). An agent and the chat wake it as soon as a question arrives (`GET /healthz`, no token, no content), so that this start and the one of the tools overlap.
 
 ## Steps
 
@@ -92,4 +92,12 @@ After step 7 the first and the last row need the agents' roles back first.
 | Terraform | `terraform validate` and `terraform test` in CI, with mock providers: off creates nothing and changes no agent; agents move one at a time. No plan against Azure yet |
 | The service's database role | on PostgreSQL in CI, with stand-ins for Azure's functions |
 | Everything between the agents and the model | `scripts/e2e_model_gateway.py`, real processes, stand-in models |
-| In Azure | nothing yet: sign-in, on-behalf-of for the new application, internal address, start from zero, the model's name |
+| In Azure | steps 1 to 4, next section. Not yet: on-behalf-of for the new application, the chat, the early wake-up |
+
+## In Azure, 2026-12-31
+
+- First plan: 24 to add, 2 to change (new role and setting of the A2A Gateway), 0 to destroy. Before it, the plan with the switch off showed no difference. `modelgw drift`: no difference.
+- Three of the four deployments may change their version by themselves (`OnceNewDefaultVersionAvailable`). Not changed, because other projects use the account too; after such a change the gateway refuses the deployment.
+- `payment-hold`, asked "Why is PAY-1042 on hold?": the answer and the evidence are right (`BEN_VERIFICATION`, `MB-BEN-001`). Azure returns the model name the registry expects.
+- Everything asleep: **failed** after the agent's 150 s. MCP Gateway (51 s), Model Gateway (77 s) and the tool server started one after another. Then 52 s with some apps awake and 3.9 s with all awake.
+- Seven calls, 0.0014 USD by the registry's prices. The log lines have model, versions, tokens and cost, and no question or answer.

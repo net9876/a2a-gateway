@@ -7,6 +7,8 @@ the gateway, so nothing is reserved here (MGW-025). Only the images with a model
 
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
@@ -78,6 +80,20 @@ class Models:
         if gateway and budget is not None:
             raise ValueError("the Model Gateway reserves; a second budget would charge twice")
         self._client, self._model, self._gateway = client, model, gateway
+        self._waking: asyncio.Task[None] | None = None
+
+    def wake(self) -> None:
+        """Start a gateway that has scaled to zero while the agent still waits for its tools, so
+        the two starts overlap. Without a token and without content; a failure is not reported,
+        the model call will find it. No effect without the gateway."""
+        if self._gateway and (self._waking is None or self._waking.done()):
+            self._waking = asyncio.create_task(self._wake())
+
+    async def _wake(self) -> None:
+        address = self._client.base_url.copy_with(path="/healthz")
+        with contextlib.suppress(Exception):
+            # The client's own connection, without its authentication.
+            await self._client._client.get(address, timeout=120.0)  # pyright: ignore[reportPrivateUsage]
 
     async def complete(self, purpose: str, **request: Any) -> Any:
         """``purpose`` is one the caller is registered for. A refusal over money or length is

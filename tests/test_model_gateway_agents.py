@@ -179,6 +179,38 @@ async def test_no_retry_and_no_redirect(monkeypatch: pytest.MonkeyPatch) -> None
     await client.close()
 
 
+@pytest.mark.req("MGW-006", "IDN-003")
+async def test_the_gateway_is_woken_without_a_token_and_a_failure_is_silent() -> None:
+    client, seen = await _refusing(503, "x")
+    models = Models(client, "standard", gateway=True, budget=None)
+    models.wake()
+    models.wake()  # still on its way: no second request
+    await asyncio.sleep(0.05)
+    assert [(r.method, r.url.path) for r in seen] == [("GET", "/healthz")]
+    assert "authorization" not in seen[0].headers and not seen[0].content
+
+    def down(_: httpx2.Request) -> httpx2.Response:
+        raise httpx2.ConnectError("down")
+
+    broken = AsyncOpenAI(
+        base_url=f"{URL}/v1",
+        api_key="t",
+        http_client=httpx2.AsyncClient(transport=httpx2.MockTransport(down)),
+    )
+    models = Models(broken, "standard", gateway=True, budget=None)
+    models.wake()
+    await asyncio.sleep(0.05)
+    assert models._waking is not None  # pyright: ignore[reportPrivateUsage]
+    assert models._waking.exception() is None  # pyright: ignore[reportPrivateUsage]
+
+
+async def test_a_model_endpoint_is_not_woken() -> None:
+    client, seen = await _refusing(400, "x")
+    Models(client, "chat", budget=None).wake()
+    await asyncio.sleep(0.05)
+    assert seen == []
+
+
 async def test_without_the_gateway_the_request_is_as_before() -> None:
     client, seen = await _refusing(400, "x")
     with pytest.raises(APIStatusError):

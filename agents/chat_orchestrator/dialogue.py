@@ -272,6 +272,7 @@ class Orchestrator:
     async def _answer(self, chat: Conversation, turn: _Turn) -> None:
         chat.stage, chat.agent = "finding", None
         with tracing.step("discover"):
+            self._planner.wake()
             agents = await self._gateway.list_agents()
         if chat.waiting_for_user and chat.waiting_for_user.alias not in agents:
             chat.waiting_for_user = None  # the agent was blocked or removed meanwhile

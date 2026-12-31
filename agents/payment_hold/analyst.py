@@ -182,6 +182,7 @@ class Analyst:
         # The model calls join the caller's trace.
         task = (trace_headers or {}).get("traceparent", "")[3:35] or uuid.uuid4().hex
         parent = TraceContextTextMapPropagator().extract(trace_headers or {}, otel.Context())
+        self._models.wake()
         async with self._connect(trace_headers or {}) as call:
             token = otel.attach(parent)
             try:
