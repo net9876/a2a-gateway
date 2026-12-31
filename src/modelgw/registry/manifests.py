@@ -11,7 +11,7 @@ from __future__ import annotations
 
 import os
 from collections.abc import Iterator, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import date
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -347,6 +347,16 @@ class ModelRegistry:
     deployments: Mapping[str, Deployment]
     profiles: Mapping[str, Profile]
     callers: Mapping[str, Caller]
+    suspended: frozenset[tuple[str, str]] = frozenset()
+    """Kill switch: (deployment, model, profile or caller; its ID)."""
+
+    def with_suspensions(self, stopped: frozenset[tuple[str, str]]) -> ModelRegistry:
+        def one(d: Deployment) -> Deployment:
+            hit = ("deployment", d.id) in stopped or ("model", d.model.id) in stopped
+            return replace(d, state="suspended") if hit and d.state == "approved" else d
+
+        deployments = {k: one(d) for k, d in self.deployments.items()}
+        return replace(self, deployments=deployments, suspended=stopped)
 
 
 @dataclass(frozen=True, slots=True)
