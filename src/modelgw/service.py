@@ -2,34 +2,109 @@
 
 from __future__ import annotations
 
+import base64
 import logging
 import re
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import asdict
+from collections.abc import AsyncGenerator, AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import aclosing, asynccontextmanager
+from dataclasses import asdict, dataclass
 from datetime import UTC, date, datetime
-from typing import Any
+from typing import Any, NoReturn, cast
 
 import anyio
 
 from a2agw.identity.principal import Principal
 from a2agw.identity.tokens import AuthError, EntraTokenVerifier
 from modelgw.audit import ModelEvent, Sink
-from modelgw.contract import ChatRequest, parse_chat, parse_json
+from modelgw.contract import ChatRequest, Options, parse_chat, parse_embeddings, parse_json
 from modelgw.errors import GatewayError
-from modelgw.providers.base import Adapter, Answer, ProviderError
-from modelgw.registry.manifests import Caller, Deployment, ModelRegistry, Profile
+from modelgw.providers.base import Adapter, Answer, Piece, ProviderError, Usage
+from modelgw.registry.manifests import Caller, Deployment, Kind, ModelRegistry, Profile
 from modelgw.routing import Need, higher, select, usable_profile
 from modelgw.state import State, dispatch_key
 
 log = logging.getLogger(__name__)
 
 ReadBody = Callable[[], Awaitable[bytes]]
+Emit = Callable[[dict[str, Any]], Awaitable[None]]
 
 GRANT_HEADERS = ("a2a-gateway-grant", "a2a-gateway-delegation")
 _KEY = re.compile(r"[\x21-\x7e]{8,200}")
 _TRACE = re.compile(r"[0-9a-f]{2}-([0-9a-f]{32})-[0-9a-f]{16}-[0-9a-f]{2}")
+
+
+@dataclass(frozen=True, slots=True)
+class _Asked:
+    registry: ModelRegistry
+    caller: Caller
+    key: str
+    body: dict[str, Any]
+
+
+@dataclass(frozen=True, slots=True)
+class _Render:
+    """Our answers in the shape of the contract."""
+
+    options: Options
+    profile: Profile
+    event: ModelEvent
+
+    def envelope(self, kind: str) -> dict[str, Any]:
+        gateway: dict[str, Any] = {
+            "version": 1,
+            "decision_id": self.event.decision_id,
+            "reasons": [self.profile.mode],
+            "attempts": 1,
+            "profile_version": self.profile.version,
+            "policy_version": self.event.policy_version,
+            "price_version": self.event.price_version,
+        }
+        if self.options.correlation_id:
+            gateway["correlation_id"] = self.options.correlation_id
+        return {
+            "id": self.event.decision_id,
+            "object": kind,
+            "created": int(time.time()),
+            "model": self.profile.id,
+            "gateway": gateway,
+        }
+
+    def answer(self, answer: Answer) -> dict[str, Any]:
+        out = self.envelope("chat.completion") | {"choices": [answer.choice]}
+        return out | ({"usage": _usage(answer.usage)} if answer.usage else {})
+
+    def piece(self, piece: Piece) -> dict[str, Any]:
+        choice = {"index": 0, "delta": piece.delta or {}, "finish_reason": piece.finish_reason}
+        out = self.envelope("chat.completion.chunk") | {"choices": [choice]}
+        del out["gateway"]
+        return out
+
+    def last(self, usage: Usage | None) -> dict[str, Any]:
+        """After the answer: usage and how it was decided."""
+        nothing: list[Any] = []
+        out = self.envelope("chat.completion.chunk") | {"choices": nothing}
+        return out | ({"usage": _usage(usage)} if usage else {})
+
+
+def _usage(u: Usage) -> dict[str, Any]:
+    return {
+        "prompt_tokens": u.input_tokens,
+        "completion_tokens": u.output_tokens,
+        "total_tokens": u.input_tokens + u.output_tokens,
+        "prompt_tokens_details": {"cached_tokens": u.cached_input_tokens},
+        "completion_tokens_details": {"reasoning_tokens": u.reasoning_tokens},
+    }
+
+
+def _dimensions(vector: object) -> int | None:
+    if isinstance(vector, list):
+        return len(cast(list[object], vector))
+    try:
+        return len(base64.b64decode(str(vector), validate=True)) // 4
+    except ValueError:
+        return None
 
 
 def _today() -> date:
@@ -81,36 +156,67 @@ class ModelService:
             raise GatewayError("unauthorized", "Unknown caller.", reason="unknown_caller")
         return caller
 
-    # --- one generation --------------------------------------------------------------------
+    # --- one request -----------------------------------------------------------------------
 
-    async def chat(self, headers: Mapping[str, str], read: ReadBody) -> dict[str, Any]:
-        """The answer, or ``GatewayError``. Either way there is exactly one audit event. The body
-        is read after the caller is known."""
+    async def chat(
+        self, headers: Mapping[str, str], read: ReadBody, emit: Emit
+    ) -> dict[str, Any] | None:
+        """The answer, or None if it went to ``emit`` piece by piece."""
+        return await self._audited("model.call", headers, read, emit, self._chat)
+
+    async def embeddings(self, headers: Mapping[str, str], read: ReadBody) -> dict[str, Any]:
+        async def never(_: dict[str, Any]) -> None:
+            raise AssertionError("embeddings are not streamed")
+
+        out = await self._audited("model.embed", headers, read, never, self._embed)
+        assert out is not None
+        return out
+
+    async def _audited(
+        self,
+        name: str,
+        headers: Mapping[str, str],
+        read: ReadBody,
+        emit: Emit,
+        handle: Callable[[_Asked, Emit, ModelEvent], Awaitable[dict[str, Any] | None]],
+    ) -> dict[str, Any] | None:
+        """Exactly one audit event, whatever happens. An error raises ``GatewayError`` as long as
+        nothing was sent; after that it is the stream's last piece."""
         started = time.monotonic()
-        event = ModelEvent("model.call", "deny", f"mgw-{uuid.uuid4().hex}")
+        sent = False
+        event = ModelEvent(name, "deny", f"mgw-{uuid.uuid4().hex}")
         if trace := _TRACE.fullmatch(headers.get("traceparent", "")):
             event.trace_id = trace[1]
+
+        async def tracked(piece: dict[str, Any]) -> None:
+            nonlocal sent
+            sent = True
+            await emit(piece)
+
         try:
-            return await self._chat(headers, read, event)
+            asked = await self._admit(headers, read, event)
+            return await handle(asked, tracked, event)
         except GatewayError as exc:
             event.reason = exc.reason
-            if exc.status >= 500:
+            if sent or exc.status >= 500:
                 event.decision = "error"
             exc.extra.setdefault("decision_id", event.decision_id)
-            raise
+            if not sent:
+                raise
+            await emit(exc.body())
+            return None
         except BaseException as exc:
             event.decision = "error"
-            event.reason = (
-                "cancelled" if isinstance(exc, anyio.get_cancelled_exc_class()) else "internal"
-            )
+            gone = isinstance(exc, anyio.get_cancelled_exc_class())
+            event.reason = "caller_gone" if gone else "internal"
             raise
         finally:
             event.duration_ms = round((time.monotonic() - started) * 1000, 1)
             self._audit(event)
 
-    async def _chat(
-        self, headers: Mapping[str, str], read: ReadBody, event: ModelEvent
-    ) -> dict[str, Any]:
+    async def _admit(self, headers: Mapping[str, str], read: ReadBody, event: ModelEvent) -> _Asked:
+        """What does not depend on the kind of request. The body is read once the caller is
+        known."""
         principal = await self.authenticate(headers)
         event.of(principal)
         registry = self._registry()
@@ -129,59 +235,104 @@ class ModelService:
                 "Idempotency-Key is required: 8 to 200 visible characters.",
                 field="Idempotency-Key",
             )
-        request = parse_chat(parse_json(await read()))
-        event.correlation_id = request.correlation_id
-        profile, need, limit = self._ask(registry, caller, request, event)
-        deployment = self._choose(registry, profile, need, event)
-        if profile.budget_required:
-            raise GatewayError(
-                "gateway_unavailable",
-                "This profile needs a budget, and no ledger is connected.",
-                reason="ledger_not_connected",
-            )
-        try:
-            fresh = await self.state.first_use(dispatch_key(principal.key, key))
-        except Exception:
-            log.exception("used keys cannot be checked")
-            raise GatewayError(
-                "gateway_unavailable", "Try again later.", reason="state_unavailable"
-            ) from None
-        if not fresh:
-            raise GatewayError(
-                "already_dispatched",
-                "This Idempotency-Key was used. Its answer was not kept.",
-            )
-        seconds = float(profile.deadline_seconds)
-        if request.deadline_ms is not None:
-            seconds = min(seconds, request.deadline_ms / 1000)
-        answer = await self._call(deployment, request, limit, seconds, event)
-        await self._check_model(deployment, answer, event)
-        event.decision = "allow"
-        event.reason = profile.mode
-        event.finish_reason = str(answer.choice["finish_reason"])
-        return self._render(request, profile, answer, event)
+        return _Asked(registry, caller, dispatch_key(principal.key, key), parse_json(await read()))
 
-    def _ask(
-        self, registry: ModelRegistry, caller: Caller, request: ChatRequest, event: ModelEvent
-    ) -> tuple[Profile, Need, int]:
-        event.policy_version = registry.policy_version
-        profile = usable_profile(registry, caller, request.profile)
-        if profile is None or profile.kind != "generation":
-            raise GatewayError("unknown_profile", "There is no such profile for this caller.")
-        event.profile, event.profile_version = profile.id, profile.version
-        purpose = request.purpose
-        if purpose is None and len(caller.purposes) == 1:
-            (purpose,) = caller.purposes
-        if purpose not in caller.purposes:
+    async def _chat(self, asked: _Asked, emit: Emit, event: ModelEvent) -> dict[str, Any] | None:
+        request = parse_chat(asked.body)
+        event.stream = request.stream or None
+        profile = self._profile(asked, request.options, "generation", event)
+        if request.stream and profile.mode == "cascade":
             raise GatewayError(
                 "invalid_request",
-                "Name a purpose this caller is registered for.",
-                field="gateway/purpose",
-                reason="purpose_not_registered",
+                "This profile checks the whole answer first, so it cannot stream.",
+                field="stream",
+                reason="cascade_cannot_stream",
             )
-        event.purpose = purpose
-        data_class = higher(caller.data_class, request.data_class)
-        event.data_class = data_class
+        limit = self._output_limit(profile, request)
+        need = self._need(asked, request.options, request.needs, event)
+        deployment = self._choose(asked.registry, profile, need, event, request.forward)
+        await self._once(asked, profile)
+        adapter, address = self._target(deployment, event)
+        render = _Render(request.options, profile, event)
+        async with self._attempt(deployment, profile, request.options, event):
+            if request.stream:
+                pieces = adapter.stream(deployment, address, request.forward, limit)
+                await self._stream(deployment, pieces, render, emit, event)
+                return None
+            answer = await adapter.chat(deployment, address, request.forward, limit)
+        self._settle(deployment, answer.usage, event)
+        await self._check_model(deployment, answer.model, event)
+        event.decision, event.reason = "allow", profile.mode
+        event.finish_reason = str(answer.choice["finish_reason"])
+        return render.answer(answer)
+
+    async def _stream(
+        self,
+        deployment: Deployment,
+        pieces: AsyncIterator[Piece],
+        render: _Render,
+        emit: Emit,
+        event: ModelEvent,
+    ) -> None:
+        """Nothing goes out before the model has named itself, and nothing is ever repeated."""
+        named = False
+        usage: Usage | None = None
+        async with aclosing(cast(AsyncGenerator[Piece], pieces)):
+            async for piece in pieces:
+                if piece.usage is not None:
+                    usage = piece.usage
+                    self._settle(deployment, usage, event)
+                if piece.model is not None:
+                    await self._check_model(deployment, piece.model, event)
+                    named = True
+                if piece.delta is None and piece.finish_reason is None:
+                    continue
+                if not named:
+                    await self._check_model(deployment, "", event)
+                event.finish_reason = piece.finish_reason or event.finish_reason
+                await emit(render.piece(piece))
+        event.decision, event.reason = "allow", render.profile.mode
+        await emit(render.last(usage))
+
+    async def _embed(self, asked: _Asked, emit: Emit, event: ModelEvent) -> dict[str, Any]:
+        request = parse_embeddings(asked.body)
+        event.inputs = len(request.inputs)
+        profile = self._profile(asked, request.options, "embedding", event)
+        need = self._need(asked, request.options, frozenset(), event)
+        deployment = self._choose(asked.registry, profile, need, event, {})
+        await self._once(asked, profile)
+        adapter, address = self._target(deployment, event)
+        async with self._attempt(deployment, profile, request.options, event):
+            made = await adapter.embed(deployment, address, request.inputs, request.encoding)
+        usage = Usage(made.input_tokens, 0) if made.input_tokens is not None else None
+        self._settle(deployment, usage, event)
+        await self._check_model(deployment, made.model, event)
+        if len(made.data) != len(request.inputs) or any(
+            _dimensions(v) != deployment.model.dimensions for v in made.data
+        ):  # vectors of another size would spoil an index without anybody noticing (MGW-015)
+            await self._block(deployment, "vectors of another size", event)
+        event.decision, event.reason = "allow", profile.mode
+        out = _Render(request.options, profile, event).envelope("list")
+        out["data"] = [
+            {"object": "embedding", "index": i, "embedding": v} for i, v in enumerate(made.data)
+        ]
+        out["gateway"]["vector_space"] = profile.vector_space
+        tokens = made.input_tokens or 0
+        out["usage"] = {"prompt_tokens": tokens, "total_tokens": tokens}
+        return out
+
+    # --- the steps -------------------------------------------------------------------------
+
+    def _profile(self, asked: _Asked, options: Options, kind: Kind, event: ModelEvent) -> Profile:
+        event.correlation_id = options.correlation_id
+        event.policy_version = asked.registry.policy_version
+        profile = usable_profile(asked.registry, asked.caller, options.profile)
+        if profile is None or profile.kind != kind:
+            raise GatewayError("unknown_profile", "There is no such profile for this caller.")
+        event.profile, event.profile_version = profile.id, profile.version
+        return profile
+
+    def _output_limit(self, profile: Profile, request: ChatRequest) -> int:
         ceiling = profile.max_output_tokens or 1
         limit = request.max_output_tokens or ceiling
         if limit > ceiling:
@@ -192,13 +343,38 @@ class ModelService:
                 limit_tokens=ceiling,
                 reason="output_limit",
             )
-        return profile, Need(data_class, purpose, request.needs), limit
+        return limit
 
-    def _reachable(self, d: Deployment) -> bool:
-        return d.endpoint in self._endpoints and d.model.provider in self._adapters
+    def _need(
+        self, asked: _Asked, options: Options, capabilities: frozenset[str], event: ModelEvent
+    ) -> Need:
+        purpose = options.purpose
+        if purpose is None and len(asked.caller.purposes) == 1:
+            (purpose,) = asked.caller.purposes
+        if purpose not in asked.caller.purposes:
+            raise GatewayError(
+                "invalid_request",
+                "Name a purpose this caller is registered for.",
+                field="gateway/purpose",
+                reason="purpose_not_registered",
+            )
+        data_class = higher(asked.caller.data_class, options.data_class)
+        event.purpose, event.data_class = purpose, data_class
+        return Need(data_class, purpose, capabilities)
+
+    def _connection(self, d: Deployment, body: dict[str, Any]) -> str | None:
+        adapter = self._adapters.get(d.model.provider)
+        if adapter is None or d.endpoint not in self._endpoints:
+            return "not_connected"
+        return None if adapter.supports(body) else "provider_cannot"
 
     def _choose(
-        self, registry: ModelRegistry, profile: Profile, need: Need, event: ModelEvent
+        self,
+        registry: ModelRegistry,
+        profile: Profile,
+        need: Need,
+        event: ModelEvent,
+        body: dict[str, Any],
     ) -> Deployment:
         if ("profile", profile.id) in registry.suspended:
             raise GatewayError(
@@ -207,7 +383,9 @@ class ModelService:
                 reasons=["profile_suspended"],
                 reason="profile_suspended",
             )
-        eligible, refused = select(registry, profile, need, self._today(), self._reachable)
+        eligible, refused = select(
+            registry, profile, need, self._today(), lambda d: self._connection(d, body)
+        )
         event.refused = refused or None
         if not eligible:
             raise GatewayError(
@@ -217,46 +395,73 @@ class ModelService:
             )
         return eligible[0]
 
-    async def _call(
-        self,
-        deployment: Deployment,
-        request: ChatRequest,
-        limit: int,
-        seconds: float,
-        event: ModelEvent,
-    ) -> Answer:
+    async def _once(self, asked: _Asked, profile: Profile) -> None:
+        """The last checks before something is sent."""
+        if profile.budget_required:
+            raise GatewayError(
+                "gateway_unavailable",
+                "This profile needs a budget, and no ledger is connected.",
+                reason="ledger_not_connected",
+            )
+        try:
+            fresh = await self.state.first_use(asked.key)
+        except Exception:
+            log.exception("used keys cannot be checked")
+            raise GatewayError(
+                "gateway_unavailable", "Try again later.", reason="state_unavailable"
+            ) from None
+        if not fresh:
+            raise GatewayError(
+                "already_dispatched",
+                "This Idempotency-Key was used. Its answer was not kept.",
+            )
+
+    def _target(self, deployment: Deployment, event: ModelEvent) -> tuple[Adapter, str]:
         event.deployment, event.model = deployment.id, deployment.model.id
         event.price, event.price_version = deployment.price.id, deployment.price.version
+        return self._adapters[deployment.model.provider], self._endpoints[deployment.endpoint]
+
+    @asynccontextmanager
+    async def _attempt(
+        self, deployment: Deployment, profile: Profile, options: Options, event: ModelEvent
+    ) -> AsyncGenerator[None]:
+        """Around one provider call: its deadline and what its failure means."""
         # Until the provider says otherwise, also if we are cut off.
         event.billed = "unknown"
-        adapter = self._adapters[deployment.model.provider]
-        address = self._endpoints[deployment.endpoint]
+        seconds = float(profile.deadline_seconds)
+        if options.deadline_ms is not None:
+            seconds = min(seconds, options.deadline_ms / 1000)
         try:
             with anyio.fail_after(seconds):
-                answer = await adapter.chat(deployment, address, request.forward, limit)
+                yield
         except TimeoutError:
             event.provider_error = "deadline"
             raise GatewayError("deadline_exceeded", "The model did not answer in time.") from None
         except ProviderError as exc:
-            event.billed, event.provider_error = exc.billed, exc.kind
+            event.provider_error = exc.kind
+            if event.usage is None:
+                event.billed = exc.billed
             raise _to_caller(exc, deployment) from None
-        if answer.usage is not None:
-            u = answer.usage
-            event.usage = asdict(u)
-            event.cost_micro_usd = deployment.price.cost(
-                u.input_tokens, u.output_tokens, u.cached_input_tokens, u.cache_write_tokens
-            )
-            event.billed = "yes"
-        return answer
 
-    async def _check_model(self, deployment: Deployment, answer: Answer, event: ModelEvent) -> None:
-        expected = self._adapters[deployment.model.provider].expects(deployment)
-        if answer.model == expected:
+    def _settle(self, deployment: Deployment, u: Usage | None, event: ModelEvent) -> None:
+        if u is None:
             return
+        event.usage = asdict(u)
+        event.cost_micro_usd = deployment.price.cost(
+            u.input_tokens, u.output_tokens, u.cached_input_tokens, u.cache_write_tokens
+        )
+        event.billed = "yes"
+
+    async def _check_model(self, deployment: Deployment, answered: str, event: ModelEvent) -> None:
+        expected = self._adapters[deployment.model.provider].expects(deployment)
+        if answered != expected:
+            event.detail = {"expected": expected, "answered": answered[:128]}
+            await self._block(deployment, f"answered as {answered[:128] or 'nobody'}", event)
+
+    async def _block(self, deployment: Deployment, why: str, event: ModelEvent) -> NoReturn:
         event.provider_error = "model_mismatch"
-        event.detail = {"expected": expected, "answered": answer.model[:128]}
         try:
-            await self.state.block(deployment.id, f"answered as {answer.model[:128]}")
+            await self.state.block(deployment.id, why)
         except Exception:  # blocked on this replica; the refusal below stands either way
             log.exception("deployment %s could not be suspended for all replicas", deployment.id)
         raise GatewayError(
@@ -264,37 +469,6 @@ class ModelService:
             "Another model answered than the registered one.",
             reason="model_mismatch",
         )
-
-    def _render(
-        self, request: ChatRequest, profile: Profile, answer: Answer, event: ModelEvent
-    ) -> dict[str, Any]:
-        out: dict[str, Any] = {
-            "id": event.decision_id,
-            "object": "chat.completion",
-            "created": int(time.time()),
-            "model": profile.id,
-            "choices": [answer.choice],
-            "gateway": {
-                "version": 1,
-                "decision_id": event.decision_id,
-                "reasons": [profile.mode],
-                "attempts": 1,
-                "profile_version": profile.version,
-                "policy_version": event.policy_version,
-                "price_version": event.price_version,
-            },
-        }
-        if request.correlation_id:
-            out["gateway"]["correlation_id"] = request.correlation_id
-        if (u := answer.usage) is not None:
-            out["usage"] = {
-                "prompt_tokens": u.input_tokens,
-                "completion_tokens": u.output_tokens,
-                "total_tokens": u.input_tokens + u.output_tokens,
-                "prompt_tokens_details": {"cached_tokens": u.cached_input_tokens},
-                "completion_tokens_details": {"reasoning_tokens": u.reasoning_tokens},
-            }
-        return out
 
     # --- what a caller may ask for -------------------------------------------------------------
 
@@ -311,7 +485,9 @@ class ModelService:
             if ("profile", profile.id) not in registry.suspended:
                 for purpose in caller.purposes:
                     need = Need(caller.data_class, purpose)
-                    found, _ = select(registry, profile, need, self._today(), self._reachable)
+                    found, _ = select(
+                        registry, profile, need, self._today(), lambda d: self._connection(d, {})
+                    )
                     usable |= {d.id: d for d in found}
             entry: dict[str, Any] = {
                 "id": profile.id,

@@ -1,6 +1,6 @@
 # Model Gateway
 
-Status, 2026-12-30: the registry and the service with static profiles are written (steps G2 to G4 of the plan). **Nothing is deployed, and no agent uses it.** Decisions: ADR [0018](adr/0018-model-gateway-service.md) (service), [0019](adr/0019-model-registry.md) (registry), [0020](adr/0020-model-routing-and-budget.md) (routing and budget). Collab task `01MB2D9YF4YQKRGSGMY9395QJB`.
+Status, 2026-12-30: the registry and the service with static profiles are written (steps G2 to G5 of the plan). **Nothing is deployed, and no agent uses it.** Decisions: ADR [0018](adr/0018-model-gateway-service.md) (service), [0019](adr/0019-model-registry.md) (registry), [0020](adr/0020-model-routing-and-budget.md) (routing and budget). Collab task `01MB2D9YF4YQKRGSGMY9395QJB`.
 
 An agent asks for a kind of model. The Model Gateway decides which approved deployment answers, calls it with its own identity, and records what was used. It runs no tools and keeps no content.
 
@@ -61,7 +61,11 @@ One Container App `a2agw-models`, internal ingress, minimum 0 replicas, own mana
 | `GET /v1/models` | profiles this caller may use, with limits |
 | `/admin/v1/…` | suspend, reinstate, registry state, decisions; role `Models.Admin` |
 
-Accepted for generation: `model` (a profile), `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `max_completion_tokens`, `stream`, and `gateway` with `version`, `purpose`, `data_class`, `deadline_ms`, `correlation_id`. Anything else is `400 unsupported_field`. `purpose` is one the caller is registered for; it may be left out if there is only one. `stream` (G5) and `gateway.escalate_from` (G6) are refused until they are built.
+Accepted for generation: `model` (a profile), `messages`, `tools`, `tool_choice`, `parallel_tool_calls`, `response_format`, `max_completion_tokens`, `stream`, and `gateway` with `version`, `purpose`, `data_class`, `deadline_ms`, `correlation_id`. Anything else is `400 unsupported_field`. `purpose` is one the caller is registered for; it may be left out if there is only one. `gateway.escalate_from` is refused until it is built (G6).
+
+A stream sends the usage and the `gateway` part in one last piece with an empty `choices`, then `[DONE]`. Nothing is sent before the model has named itself. A `cascade` profile does not stream, because its answer is checked first.
+
+A condition the provider cannot express is never dropped: such a deployment is refused with the reason `provider_cannot` (Bedrock: `tool_choice: none`, `parallel_tool_calls: false`, `response_format`). Embeddings with another number of dimensions than registered stop the deployment.
 
 The same for a grant: until it can be checked (G7), a request that carries one is refused with `gateway_unavailable`. A profile with `budget: required` is refused until there is a ledger.
 

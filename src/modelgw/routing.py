@@ -42,9 +42,10 @@ def select(
     profile: Profile,
     need: Need,
     today: date,
-    reachable: Callable[[Deployment], bool],
+    connection: Callable[[Deployment], str | None],
 ) -> tuple[list[Deployment], dict[str, tuple[str, ...]]]:
-    """Eligible deployments in the profile's order, and the reasons against the rest."""
+    """Eligible deployments in the profile's order, and the reasons against the rest.
+    ``connection`` says what the service itself has against one."""
     eligible: list[Deployment] = []
     refused: dict[str, tuple[str, ...]] = {}
     for name in profile.candidates:
@@ -60,8 +61,8 @@ def select(
             why.append("capability")
         if profile.budget_required and price_is_stale(d, today):
             why.append("price_stale")
-        if not reachable(d):
-            why.append("not_connected")
+        if (problem := connection(d)) is not None:
+            why.append(problem)
         if why:
             refused[name] = tuple(why)
         else:
