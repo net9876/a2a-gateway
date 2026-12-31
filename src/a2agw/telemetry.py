@@ -46,7 +46,9 @@ def enabled(env: Mapping[str, str] | None = None) -> bool:
     return any(env.get(name, "").strip() for name in _ENDPOINT_VARS)
 
 
-def configure(env: Mapping[str, str] | None = None) -> Shutdown | None:
+def configure(
+    env: Mapping[str, str] | None = None, *, service: str = SERVICE_NAME
+) -> Shutdown | None:
     """Install the SDK with OTLP/HTTP exporters once per process.
 
     Returns a function that flushes and stops the exporters, or None when export is off.
@@ -70,7 +72,7 @@ def configure(env: Mapping[str, str] | None = None) -> Shutdown | None:
 
     attributes: dict[str, str] = {"service.version": SERVICE_VERSION}
     if not env.get("OTEL_SERVICE_NAME", "").strip():
-        attributes["service.name"] = SERVICE_NAME
+        attributes["service.name"] = service
     resource = Resource.create(attributes)  # adds OTEL_SERVICE_NAME / OTEL_RESOURCE_ATTRIBUTES
 
     tracer_provider = TracerProvider(resource=resource)  # sampler from OTEL_TRACES_SAMPLER

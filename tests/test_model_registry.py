@@ -183,6 +183,7 @@ SHARED = {
     "a2agw.identity.principal",
     "a2agw.identity.tokens",
     "a2agw.store.db",
+    "a2agw.telemetry",
 }
 
 

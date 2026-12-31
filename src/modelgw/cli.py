@@ -53,10 +53,16 @@ def _serve(host: str, port: int, settings: Settings) -> int:
 
     import uvicorn
 
+    from a2agw.telemetry import configure
     from modelgw.app import create_app
 
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s %(message)s")
-    uvicorn.run(create_app(settings), host=host, port=port)
+    stop = configure(service="modelgw")
+    try:
+        uvicorn.run(create_app(settings), host=host, port=port)
+    finally:
+        if stop is not None:
+            stop()
     return 0
 
 
