@@ -63,8 +63,9 @@ _STRIPPED_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"}
 
 SUSPENDED = "a2agw.suspended"
 GRANTS_ROLE = "A2a.Grants"
-GRANT_STATUS_ROLE = "A2a.GrantStatus"
 """App role of the MCP gateway: it may ask whether a tool call is covered (ADR 0016)."""
+GRANT_STATUS_ROLE = "A2a.GrantStatus"
+"""App role of the Model Gateway: it may ask whether a grant is still valid (ADR 0018)."""
 MAX_CONTROL_BYTES = 64 * 1024
 
 Endpoint = Callable[[Request], Awaitable[Response]]

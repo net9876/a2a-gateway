@@ -84,6 +84,15 @@ async def _database(args: argparse.Namespace, settings: Settings) -> int:
         if args.cmd == "db":
             if args.action == "upgrade":
                 await db.upgrade(engine)
+            elif args.action == "prepare":
+                from modelgw.store.prepare import prepare
+
+                server = db.engine_for(settings, database="postgres")
+                try:
+                    created = await prepare(server, engine, args.name, args.object_id)
+                finally:
+                    await server.dispose()
+                print(f"role {'created' if created else 'present'}")
             else:
                 await db.downgrade(engine, args.revision)
             print("done")
@@ -137,6 +146,9 @@ def _parser() -> argparse.ArgumentParser:
         p.add_argument("--allow-fixtures", action="store_true", help="accept made-up models")
     dba = sub.add_parser("db", help="database schema").add_subparsers(dest="action", required=True)
     dba.add_parser("upgrade", help="run the migrations")
+    pre = dba.add_parser("prepare", help="as an administrator: migrations and the service's role")
+    pre.add_argument("--name", required=True, help="name of the service's managed identity")
+    pre.add_argument("--object-id", required=True, help="its object ID")
     down = dba.add_parser("downgrade", help="undo migrations, before older code runs")
     down.add_argument("revision")
     man = sub.add_parser("manifest", help="write MODELGW_REGISTRY_DIR to the database")

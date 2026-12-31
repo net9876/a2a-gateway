@@ -35,7 +35,7 @@ locals {
     A2AGW_CALLER_LAB_CHAT_USER_CLIENT_ID = azuread_application.chat[0].client_id
     A2AGW_PAYMENT_HOLD_USER_CLIENT_ID    = azuread_application.payment_hold_user[0].client_id
   } : {}
-  payment_hold_user_env = var.user_identity_enabled ? merge(local.payment_hold_env, {
+  payment_hold_user_env = var.user_identity_enabled ? merge(local.payment_hold_base_env, local.model_env["payment-hold-user"], {
     OTEL_SERVICE_NAME     = local.payment_hold_user_app
     AZURE_CLIENT_ID       = azurerm_user_assigned_identity.payment_hold_user[0].client_id
     MCP_GATEWAY_SCOPE     = "api://${data.azuread_application.mcp_gateway.client_id}/Mcp.Access"

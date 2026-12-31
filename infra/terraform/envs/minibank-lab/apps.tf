@@ -7,6 +7,8 @@ locals {
     A2AGW_CALLER_LAB_ADMIN_CLIENT_ID        = azuread_application.caller["a2agw-admin-lab"].client_id
     }, var.chat_enabled ? {
     A2AGW_CALLER_LAB_CHAT_ORCHESTRATOR_CLIENT_ID = azurerm_user_assigned_identity.chat[0].client_id
+    } : {}, var.model_gateway_enabled ? {
+    A2AGW_CALLER_LAB_MODEL_GATEWAY_CLIENT_ID = azurerm_user_assigned_identity.models[0].client_id
   } : {})
   gateway_env = merge(local.callers_env, local.gateway_user_env, local.gateway_hop_env, {
     A2AGW_PUBLIC_URL                = local.public_url

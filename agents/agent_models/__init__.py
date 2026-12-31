@@ -20,7 +20,8 @@ from opentelemetry.trace.propagation.tracecontext import TraceContextTextMapProp
 
 DIRECT = ("MODEL_ENDPOINT", "MODEL_DEPLOYMENT", "MODEL_API_KEY")
 GATEWAY_SECONDS = 35.0
-"""A little more than the profile's deadline, so that the gateway gives up first and says why."""
+"""A little more than the profile's deadline, so that the gateway gives up first and says why.
+``MODEL_GATEWAY_SECONDS`` adds the time a gateway needs that has scaled to zero."""
 
 Token = Callable[[], Awaitable[str]]
 
@@ -31,13 +32,14 @@ class ModelGateway:
     scope: str
     """Of the Model Gateway: ``/.default`` for the agent itself, a named one for a user."""
     profile: str
+    seconds: float = GATEWAY_SECONDS
 
     def client(self, token: Token) -> AsyncOpenAI:
         """No retry: the gateway may have paid for a call whose answer got lost (MGW-023)."""
         return AsyncOpenAI(
             base_url=f"{self.url}/v1",
             api_key=token,
-            timeout=GATEWAY_SECONDS,
+            timeout=self.seconds,
             max_retries=0,
             http_client=DefaultAsyncHttpxClient(follow_redirects=False),
         )
@@ -61,7 +63,10 @@ def gateway_from(env: Mapping[str, str], *, for_user: bool) -> ModelGateway | No
             if for_user
             else "MODEL_GATEWAY_SCOPE must end in /.default: this agent works as itself"
         )
-    return ModelGateway(url, scope, env.get("MODEL_PROFILE") or "standard")
+    seconds = float(env.get("MODEL_GATEWAY_SECONDS") or GATEWAY_SECONDS)
+    if not GATEWAY_SECONDS <= seconds <= 120:
+        raise ValueError(f"MODEL_GATEWAY_SECONDS must be from {GATEWAY_SECONDS:g} to 120")
+    return ModelGateway(url, scope, env.get("MODEL_PROFILE") or "standard", seconds)
 
 
 class Models:

@@ -32,14 +32,14 @@ data "azuread_application" "mcp_gateway" {
 
 locals {
   payment_hold_app = "a2agw-payment-hold"
-  payment_hold_env = merge({
+  # Without the model: that depends on the agent (model_gateway.tf).
+  payment_hold_base_env = merge({
     OTEL_SERVICE_NAME = local.payment_hold_app
     AZURE_CLIENT_ID   = azurerm_user_assigned_identity.payment_hold.client_id
     MCP_GATEWAY_URL   = "https://ca-mcpgw-dataplane.${data.azurerm_container_app_environment.shared.default_domain}/mcp"
     MCP_GATEWAY_SCOPE = "api://${data.azuread_application.mcp_gateway.client_id}/.default"
-    MODEL_ENDPOINT    = "https://${var.model.account}.openai.azure.com/openai/v1/"
-    MODEL_DEPLOYMENT  = var.model.deployment
   }, local.otlp_env)
+  payment_hold_env = merge(local.payment_hold_base_env, local.model_env["payment-hold"])
 }
 
 resource "azurerm_user_assigned_identity" "payment_hold" {

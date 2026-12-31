@@ -14,6 +14,7 @@
 # (chat_enabled in Terraform, ADR 0013); without it the chat is not built or rolled out.
 # LAB_USER_IDENTITY=true and LAB_MULTI_HOP=true likewise, once those agents exist, and
 # LAB_CHAT_STATE=true once the chat has its database (chat_state_enabled).
+# LAB_MODEL_GATEWAY=true once a2agw-models exists (model_gateway_enabled).
 name: deploy-lab
 
 on:
@@ -40,6 +41,7 @@ jobs:
       CHAT_STATE: ${{ vars.LAB_CHAT_STATE }}
       USER_IDENTITY: ${{ vars.LAB_USER_IDENTITY }}
       MULTI_HOP: ${{ vars.LAB_MULTI_HOP }}
+      MODEL_GATEWAY: ${{ vars.LAB_MODEL_GATEWAY }}
       IDENTITY: https://github.com/${{ github.repository }}/.github/workflows/deploy-lab.yml@refs/heads/main
       ISSUER: https://token.actions.githubusercontent.com
     steps:
@@ -65,10 +67,12 @@ jobs:
           images=(a2agw:docker/Dockerfile a2agw-echo:docker/echo-agent.Dockerfile
                   a2agw-payment-hold:docker/payment-hold.Dockerfile)
           [ "$CHAT" != true ] || images+=(a2agw-chat:docker/chat-orchestrator.Dockerfile)
+          [ "$MODEL_GATEWAY" != true ] || images+=(a2agw-model:docker/model-gateway.Dockerfile)
           for img in "${images[@]}"; do
             repo="${img%%:*}"
-            # Only the gateway image uses the release (ADR 0008).
-            args=(); [ "$repo" != a2agw ] || args=(--build-arg "REGISTRY_RELEASE=$(git log -1 --format=%ct)")
+            # Only the images with a registry use the release (ADR 0008).
+            args=()
+            case "$repo" in a2agw|a2agw-model) args=(--build-arg "REGISTRY_RELEASE=$(git log -1 --format=%ct)");; esac
             docker buildx build --load "${args[@]}" -t "$SERVER/$repo:$TAG" -f "${img#*:}" .
             ./scripts/image-smoke.sh "$SERVER/$repo:$TAG" "$repo"
           done
@@ -101,10 +105,19 @@ jobs:
           severity: HIGH,CRITICAL
           ignore-unfixed: true
           exit-code: "1"
+      - name: trivy a2agw-model (HIGH/CRITICAL)
+        if: vars.LAB_MODEL_GATEWAY == 'true'
+        uses: aquasecurity/trivy-action@v0.36.0
+        with:
+          image-ref: ${{ env.SERVER }}/a2agw-model:${{ github.sha }}
+          severity: HIGH,CRITICAL
+          ignore-unfixed: true
+          exit-code: "1"
       - name: push and sign (cosign keyless)
         run: |
           repos=(a2agw a2agw-echo a2agw-payment-hold)
           [ "$CHAT" != true ] || repos+=(a2agw-chat)
+          [ "$MODEL_GATEWAY" != true ] || repos+=(a2agw-model)
           for repo in "${repos[@]}"; do
             docker push -q "$SERVER/$repo:$TAG"
             ref="$(docker inspect --format '{{index .RepoDigests 0}}' "$SERVER/$repo:$TAG")"
@@ -116,6 +129,7 @@ jobs:
         run: |
           refs=("$a2agw" "$a2agw_echo" "$a2agw_payment_hold")
           [ "$CHAT" != true ] || refs+=("$a2agw_chat")
+          [ "$MODEL_GATEWAY" != true ] || refs+=("$a2agw_model")
           for ref in "${refs[@]}"; do
             cosign verify "$ref" --certificate-identity "$IDENTITY" \
               --certificate-oidc-issuer "$ISSUER" -o text > /dev/null
@@ -123,6 +137,21 @@ jobs:
           done
       - name: roll out (by digest)
         run: |
+          prepare() { # job, image: a database first, its app may need the new tables
+            az containerapp job update -g "$RG" -n "$1" --container-name prepare --image "$2" -o none
+            run="$(az containerapp job start -g "$RG" -n "$1" --query name -o tsv)"
+            status=""
+            for _ in $(seq 1 60); do
+              status="$(az containerapp job execution show -g "$RG" -n "$1" --job-execution-name "$run" --query properties.status -o tsv)"
+              case "$status" in Succeeded|Failed|Stopped|Degraded) break;; esac
+              sleep 5
+            done
+            test "$status" = Succeeded || { echo "$1: $status"; exit 1; }
+          }
+          if [ "$MODEL_GATEWAY" = true ]; then # before the agents that ask it
+            prepare caj-a2agw-models-db "$a2agw_model"
+            az containerapp update -g "$RG" -n a2agw-models --container-name models --image "$a2agw_model" -o none
+          fi
           # The agent first: the new gateway image pins the card this one serves.
           az containerapp update -g "$RG" -n a2agw-payment-hold --container-name agent --image "$a2agw_payment_hold" -o none
           [ "$USER_IDENTITY" != true ] || az containerapp update -g "$RG" -n a2agw-payment-hold-user --container-name agent --image "$a2agw_payment_hold" -o none
@@ -135,27 +164,18 @@ jobs:
           for app in a2agw-echo a2agw-echo-legacy; do
             az containerapp update -g "$RG" -n "$app" --container-name agent --image "$a2agw_echo" -o none
           done
-          if [ "$CHAT_STATE" = true ]; then # the tables first: the new chat may need them
-            az containerapp job update -g "$RG" -n caj-a2agw-chat-db --container-name prepare --image "$a2agw_chat" -o none
-            run="$(az containerapp job start -g "$RG" -n caj-a2agw-chat-db --query name -o tsv)"
-            status=""
-            for _ in $(seq 1 60); do
-              status="$(az containerapp job execution show -g "$RG" -n caj-a2agw-chat-db --job-execution-name "$run" --query properties.status -o tsv)"
-              case "$status" in Succeeded) break;; Failed|Stopped|Degraded) break;; esac
-              sleep 5
-            done
-            test "$status" = Succeeded || { echo "chat database: $status"; exit 1; }
-          fi
+          [ "$CHAT_STATE" != true ] || prepare caj-a2agw-chat-db "$a2agw_chat"
           [ "$CHAT" != true ] || az containerapp update -g "$RG" -n a2agw-chat --container-name chat --image "$a2agw_chat" -o none
       - name: smoke test
         run: |
           apps=(a2agw-gateway a2agw-echo a2agw-echo-legacy a2agw-payment-hold)
           [ "$CHAT" != true ] || apps+=(a2agw-chat)
+          [ "$MODEL_GATEWAY" != true ] || apps+=(a2agw-models)
           [ "$USER_IDENTITY" != true ] || apps+=(a2agw-payment-hold-user)
           [ "$MULTI_HOP" != true ] || apps+=(a2agw-payment-lead a2agw-fraud-check a2agw-compliance-check)
           for app in "${apps[@]}"; do
             running="$(az containerapp show -g "$RG" -n "$app" --query 'properties.template.containers[0].image' -o tsv)"
-            case "$app" in a2agw-gateway) want="$a2agw";; a2agw-payment-hold|a2agw-payment-hold-user|a2agw-payment-lead|a2agw-fraud-check|a2agw-compliance-check) want="$a2agw_payment_hold";; a2agw-chat) want="$a2agw_chat";; *) want="$a2agw_echo";; esac
+            case "$app" in a2agw-gateway) want="$a2agw";; a2agw-payment-hold|a2agw-payment-hold-user|a2agw-payment-lead|a2agw-fraud-check|a2agw-compliance-check) want="$a2agw_payment_hold";; a2agw-chat) want="$a2agw_chat";; a2agw-models) want="$a2agw_model";; *) want="$a2agw_echo";; esac
             test "$running" = "$want" || { echo "$app runs $running, want $want"; exit 1; }
           done
           # Until the switch the old revision answers: wait for the new one to be the only one.
