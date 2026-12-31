@@ -190,6 +190,14 @@ Every request gives one span `modelgw.request`, in the caller's trace if it sent
 - The labels hold for any model. A run with real models costs money and needs the owner's approval; only it can give the scores the registry asks for, and latency.
 - The cascade repairs only what the gateway can check: the form of an answer. A well-formed wrong choice gets through, so a cheap model still has to be good enough by itself.
 
+### End to end
+
+`uv run python scripts/e2e_model_gateway.py --mcp-gateway ../mcp-gateway` runs PAY-1042 from the chat to the answer through six real processes: Model Gateway, A2A Gateway, payment-hold agent, MCP Gateway, payment server and policy server. Stand-ins are Entra, the models, the shared budget ledger and the MCP Gateway's policy engine. It takes about a minute and a half and pays nothing.
+
+It covers: two users at once, a user without rights, a wrong or expired token, another agent's profile, a stale price, a request that is too long, a disabled model, a malformed choice, a 429, a timeout, a cut stream, a repeated request, a grant used by another user, a revoked task, and six calls at once on the last money of a task. For every refusal it counts that no model was called.
+
+The image is `docker/model-gateway.Dockerfile`. It has the lab's model registry and the tokenizer files in it.
+
 ## Sequences
 
 Normal:

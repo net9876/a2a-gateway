@@ -25,6 +25,8 @@ jobs:
             file: docker/payment-hold.Dockerfile
           - name: a2agw-chat
             file: docker/chat-orchestrator.Dockerfile
+          - name: a2agw-model
+            file: docker/model-gateway.Dockerfile
     steps:
       - uses: actions/checkout@v7
       - uses: docker/setup-buildx-action@v4
