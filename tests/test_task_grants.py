@@ -649,6 +649,33 @@ async def test_only_the_mcp_gateway_may_ask_and_only_for_granted_tools(w: World)
     assert (await w.authorize(w.got(LEAD)["grant"])).json() == {"error": "grant_invalid"}
 
 
+@pytest.mark.req("MGW-005", "AUZ-006")
+async def test_the_model_gateway_may_ask_for_the_status_and_nothing_else(w: World) -> None:
+    root, _ = await w.run()
+    values = {"a2a": w.got(LEAD)["grant"], "mcp": w.received[LEAD][0][DELEGATION_HEADER.lower()]}
+
+    async def ask(value: str, role: str = "A2a.GrantStatus", path: str = "status") -> Any:
+        headers = {"Authorization": f"Bearer {w.keys.token(MCP_APP, roles=[role])}"}
+        return await w.gw.post(f"/v1/grants/{path}", json={"grant": value}, headers=headers)
+
+    for value in values.values():
+        answer = await ask(value)
+        assert answer.status_code == 200, answer.text
+        assert answer.headers["cache-control"] == "no-store"
+        found = answer.json()
+        assert set(found) == {"root_id", "grant", "task", "holder", "user_id", "tenant_id"}
+        assert (found["root_id"], found["holder"]) == (root["root_id"], LEAD)
+        assert (found["user_id"], found["tenant_id"]) == (ALICE, TENANT)
+        # Neither role opens the other's question.
+        assert (await ask(value, role="A2a.Grants")).json() == {"error": "forbidden"}
+        assert (await ask(value, path="authorize")).json() == {"error": "forbidden"}
+    assert (await ask("not-a-grant")).json() == {"error": "grant_invalid"}
+    await w.grants.revoke(root["root_id"], actor="ops", reason="test")
+    for value in values.values():
+        answer = await ask(value)
+        assert (answer.status_code, answer.json()) == (403, {"error": "grant_revoked"})
+
+
 # --- Budgets, retries and races (SQLite here, PostgreSQL in CI) ----------------------------------
 
 

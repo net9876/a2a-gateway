@@ -1,6 +1,6 @@
 # Model Gateway
 
-Status, 2026-12-30: the registry and the service with static profiles are written (steps G2 to G6 of the plan). **Nothing is deployed, and no agent uses it.** Decisions: ADR [0018](adr/0018-model-gateway-service.md) (service), [0019](adr/0019-model-registry.md) (registry), [0020](adr/0020-model-routing-and-budget.md) (routing and budget). Collab task `01MB2D9YF4YQKRGSGMY9395QJB`.
+Status, 2026-12-30: the registry and the service with static profiles are written (steps G2 to G7 of the plan). **Nothing is deployed, and no agent uses it.** Decisions: ADR [0018](adr/0018-model-gateway-service.md) (service), [0019](adr/0019-model-registry.md) (registry), [0020](adr/0020-model-routing-and-budget.md) (routing and budget). Collab task `01MB2D9YF4YQKRGSGMY9395QJB`.
 
 An agent asks for a kind of model. The Model Gateway decides which approved deployment answers, calls it with its own identity, and records what was used. It runs no tools and keeps no content.
 
@@ -67,7 +67,7 @@ A stream sends the usage and the `gateway` part in one last piece with an empty 
 
 A condition the provider cannot express is never dropped: such a deployment is refused with the reason `provider_cannot` (Bedrock: `tool_choice: none`, `parallel_tool_calls: false`, `response_format`). Embeddings with another number of dimensions than registered stop the deployment.
 
-The same for a grant: until it can be checked (G7), a request that carries one is refused with `gateway_unavailable`. A profile with `budget: required` is refused until there is a ledger.
+See below for grants and money: [Grants, length and money](#grants-length-and-money).
 
 Headers: `Authorization`, `Idempotency-Key` (required), `traceparent`, and `A2A-Gateway-Grant` or `A2A-Gateway-Delegation` when the work belongs to a task.
 
@@ -118,7 +118,32 @@ One fact the registry must carry: Microsoft documents that the GPT-5.6 models su
 - **Quota and circuit breaker.** A deployment is skipped while its registered quota is used up, after three failures in a row (30 seconds), or as long as the provider asks for in `Retry-After`. If that leaves nobody, the answer is `429` or `502` with `Retry-After`, not `422`.
 - **Limits per caller** (`limits` in its manifest) and all counters are kept per replica. With three replicas a caller can reach its limit three times. They bound a mistake; they are not a budget.
 
-Not there yet: the exact token count and the check of `max_cost_micro_usd` (G7), and latency as a rule, because nobody has measured it (G9).
+Not there yet: latency as a rule, because nobody has measured it (G9).
+
+### Grants, length and money
+
+**Grants.** A request may carry one value from the A2A Gateway: `A2A-Gateway-Grant`, or the `A2A-Gateway-Delegation` that belongs to a task grant. (Without a task that header only limits tools; do not send it here.) Before every attempt this service asks `POST /v1/grants/status` at the A2A Gateway and remembers nothing.
+
+- The A2A Gateway answers only an application with the role `A2a.GrantStatus`, which opens nothing else.
+- The grant must have been given to this caller (`holder` in its manifest: its name at the A2A Gateway) for the user in the token.
+- Not valid: `403 grant_refused`. No answer, or no `MODELGW_GRANTS_URL`: `503 gateway_unavailable`. The model is not called in either case.
+- If a task is revoked between two attempts, there is no second one.
+- A request without a grant is allowed: a chat has no task before it has chosen one. The audit then has no task.
+
+**Length.** The request is counted with the tokenizer in the model's manifest. If it does not fit next to the longest answer allowed, the answer is `413 context_overflow` with `limit_tokens`; nothing is cut. The count is of the request as JSON, so it is a little high. `modelgw tokenizers --to <folder>` fetches the encoding files when an image is built, and `MODELGW_TOKENIZER_DIR` names the folder. The service itself never downloads them. Without a file, and for models with their own tokenizer (`provider`), bytes are counted: never too few, but a long request can be refused although it would have fitted.
+
+**Cost of one request.** `limits.max_cost_micro_usd` bounds all attempts together. An attempt counts with the most it can cost before it starts, and with its real cost afterwards. If nobody knows the real cost, the highest one counts.
+
+**Budget.** `src/modelgw/budget.py` says what this service needs from a ledger: reserve, settle, release. **Integration pending: the shared ledger does not exist yet**, so nothing is connected and a profile with `budget: required` answers `503`. Tests use a stand-in on SQLite and PostgreSQL.
+
+| Outcome of an attempt | Reservation |
+|---|---|
+| answer with usage | the real cost is kept, the rest is given back |
+| refused by the provider before it ran the model | given back |
+| timeout, caller gone, broken or unreadable answer | all of it stays spent |
+| service stops in the middle | stays open; the ledger has to end it |
+
+Paying are the caller, the user, and the task if there is a grant. All must have enough, or nothing is reserved. With `budget: measure` the ledger only takes notes and never stops a call.
 
 ## Sequences
 

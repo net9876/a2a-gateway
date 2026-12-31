@@ -42,6 +42,11 @@ dev = [
     "types-jsonschema>=4.25",
     { include-group = "payment-hold" },
     { include-group = "chat-orchestrator" },
+    { include-group = "model-gateway" },
+]
+# The Model Gateway (src/modelgw, ADR 0018), only in its own image.
+model-gateway = [
+    "tiktoken>=0.12,<1",
 ]
 # The payment-hold agent (agents/payment_hold), not the gateway: only its image installs these.
 payment-hold = [

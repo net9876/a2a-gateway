@@ -33,6 +33,15 @@ class Settings(BaseSettings):
     """Endpoint name to base address, e.g. ``{"lab-foundry": "https://…"}``."""
     azure_scope: str = "https://cognitiveservices.azure.com/.default"
 
+    # The A2A Gateway knows whether a grant is still valid (MGW-005). Without this address a
+    # request that carries a grant is refused.
+    grants_url: str | None = None
+    grants_scope: str | None = None
+    """The A2A Gateway's audience with ``/.default``."""
+
+    tokenizer_dir: Path | None = None
+    """Encoding files from ``modelgw tokenizers``. Without them requests are counted in bytes."""
+
     max_request_bytes: int = Field(default=2_000_000, ge=1)
     dispatch_retention_days: int = Field(default=7, ge=1)
     """How long an ``Idempotency-Key`` is remembered."""
@@ -62,6 +71,11 @@ class Settings(BaseSettings):
             if parts.username or parts.query or parts.fragment or not parts.hostname:
                 raise ValueError(f"endpoint '{name}' must be a plain address")
         return {name: url.rstrip("/") for name, url in value.items()}
+
+    @field_validator("grants_url")
+    @classmethod
+    def _https_gateway(cls, value: str | None) -> str | None:
+        return cls._https_only({"grants_url": value})["grants_url"] if value else None
 
     def resolved_issuer(self) -> str:
         if self.issuer:

@@ -13,6 +13,7 @@ from pathlib import Path
 from modelgw.config import Settings
 from modelgw.registry.eligibility import warnings
 from modelgw.registry.manifests import ManifestError, load_registry
+from modelgw.tokens import fetch
 
 
 def _validate(root: Path, allow_fixtures: bool, today: date) -> int:
@@ -116,6 +117,8 @@ async def _database(args: argparse.Namespace, settings: Settings) -> int:
 def _parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(prog="modelgw")
     sub = parser.add_subparsers(dest="cmd", required=True)
+    tok = sub.add_parser("tokenizers", help="fetch the encoding files, when building an image")
+    tok.add_argument("--to", type=Path, required=True)
     srv = sub.add_parser("serve", help="run the service")
     srv.add_argument("--host", default="127.0.0.1")
     srv.add_argument("--port", type=int, default=8090)
@@ -148,6 +151,9 @@ def main(argv: list[str] | None = None) -> int:
     args = _parser().parse_args(argv)
     settings = Settings()
     try:
+        if args.cmd == "tokenizers":
+            print("\n".join(fetch(args.to)))
+            return 0
         if args.cmd == "serve":
             return _serve(args.host, args.port, settings)
         if args.cmd not in ("validate", "drift"):

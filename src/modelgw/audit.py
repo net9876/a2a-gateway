@@ -38,6 +38,9 @@ class Attempt:
     provider_error: str | None = None
     check: str | None = None
     """What is wrong with the form of the answer."""
+    reserved_micro_usd: int | None = None
+    ledger: str | None = None
+    """``settled``, ``released``, ``unknown`` (all of it stays spent) or ``failed``."""
     duration_ms: float | None = None
 
 
@@ -54,6 +57,10 @@ class ModelEvent:
     trace_id: str | None = None
     correlation_id: str | None = None
     """What the caller wrote. Not proven, opens nothing."""
+
+    grant: str | None = None
+    root_id: str | None = None
+    task: str | None = None
 
     profile: str | None = None
     profile_version: int | None = None
@@ -102,7 +109,7 @@ class ModelEvent:
     def to_json(self) -> str:
         d = {k: v for k, v in asdict(self).items() if v is not None}
         d["attempts"] = [{k: v for k, v in a.items() if v is not None} for a in d["attempts"]]
-        if len(self.attempts) < 2:  # nothing that is not said already
+        if len(self.attempts) < 2 and not any(a.ledger for a in self.attempts):  # all said above
             del d["attempts"]
         return canonical_json(d)
 

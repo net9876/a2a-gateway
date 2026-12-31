@@ -210,7 +210,12 @@ SCHEMAS: dict[str, dict[str, Any]] = {
             "purposes": _list({"type": "string", "pattern": _PURPOSE}),
             # Per replica (ADR 0020). They bound a mistake; they are not a budget.
             "limits": _object({"requests_per_minute": _COUNT, "concurrent": _COUNT}),
-        }
+        },
+        {
+            # Its name at the A2A Gateway: the agent, or the application that starts tasks.
+            # Without it the caller cannot present a grant.
+            "holder": _NAME,
+        },
     ),
 }
 POLICY_SCHEMA = _object(
@@ -347,6 +352,7 @@ class Caller:
     purposes: frozenset[str]
     requests_per_minute: int
     concurrent: int
+    holder: str | None
 
     def client_id(self) -> str | None:
         return os.environ.get(self.client_id_env) or None
@@ -625,6 +631,7 @@ def build_registry(docs: Documents, *, allow_fixtures: bool = False) -> ModelReg
             purposes=frozenset(d["purposes"]),
             requests_per_minute=d["limits"]["requests_per_minute"],
             concurrent=d["limits"]["concurrent"],
+            holder=d.get("holder"),
         )
         for n, _, d in of("callers")
     }
