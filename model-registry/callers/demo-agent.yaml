@@ -1,0 +1,6 @@
+id: demo-agent
+description: Local demo agent with a dev token.
+client_id_env: MODELGW_CALLER_DEMO_AGENT_CLIENT_ID
+on_behalf_of: false
+data_class: internal
+purposes: [demo]

@@ -1,0 +1,15 @@
+# FIXTURE: a made-up model for tests and local runs. Its limits and prices are not a provider's.
+id: fixture-small
+family: fixture-small
+version: "1"
+provider: azure-openai
+kind: generation
+tier: 1
+capabilities: [tools, parallel_tools, structured_output, streaming]
+tokenizer: o200k_base
+context_tokens: 32000
+max_input_tokens: 32000
+max_output_tokens: 4000
+fixture: true
+sources: [https://example.com/fixture]
+checked_on: 2026-12-30

@@ -1,0 +1,15 @@
+id: fast
+version: 1
+owner: platform
+description: Short, simple requests.
+kind: generation
+mode: static
+candidates: [lab-gpt-5-nano]
+callers: [lab-chat-user]
+budget: measure      # required, once the shared ledger exists (ADR 0020)
+limits:
+  max_attempts: 1
+  deadline_seconds: 30
+  max_cost_micro_usd: 10000
+  max_output_tokens: 2000
+requires: [tools, structured_output]

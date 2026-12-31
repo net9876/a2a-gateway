@@ -1,0 +1,14 @@
+# Pending: not evaluated, and the model retires soon.
+id: lab-gpt-5-nano
+owner: platform
+state: pending
+model: gpt-5-nano-2025-08-07
+price: azure-gpt-5-nano-us
+endpoint: lab-foundry
+provider_deployment: gpt-5-nano
+region: eastus
+processing: us
+max_data_class: internal
+purposes: [agent-selection, chat-summary]
+quota:
+  tokens_per_minute: 250000

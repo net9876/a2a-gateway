@@ -1,0 +1,18 @@
+# The model both agents use today.
+id: lab-gpt-4.1-mini
+owner: platform
+state: approved
+model: gpt-4.1-mini-2025-04-14
+price: azure-gpt-4.1-mini-regional
+endpoint: lab-foundry
+provider_deployment: gpt-4.1-mini
+region: eastus
+processing: region
+max_data_class: confidential
+purposes: [agent-selection, chat-summary, payment-analysis]
+quota:
+  tokens_per_minute: 100000
+evaluation:
+  status: grandfathered
+  reason: Both agents used it before there was a registry. It needs a measured successor before it retires.
+  valid_until: 2027-03-31

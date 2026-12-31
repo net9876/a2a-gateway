@@ -1,0 +1,11 @@
+id: careful
+version: 1
+owner: demo
+description: A small model first, one step up if its answer is not valid.
+kind: generation
+mode: cascade
+candidates: [fixture-small, fixture-large]
+callers: [demo-agent]
+budget: measure
+limits: {max_attempts: 2, deadline_seconds: 30, max_cost_micro_usd: 100000, max_output_tokens: 1000}
+requires: [tools]

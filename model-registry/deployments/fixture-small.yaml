@@ -1,0 +1,19 @@
+# FIXTURE: a made-up model for tests and local runs. Its limits and prices are not a provider's.
+id: fixture-small
+owner: demo
+state: approved
+model: fixture-small
+price: fixture-small
+endpoint: local-azure-openai
+provider_deployment: fixture-small
+region: local
+processing: region
+max_data_class: confidential
+purposes: [demo]
+quota: {tokens_per_minute: 100000, requests_per_minute: 600}
+evaluation:
+  status: passed
+  reference: made up, like the model
+  score: 700
+  evaluated_on: 2026-12-30
+  valid_until: 2099-12-31

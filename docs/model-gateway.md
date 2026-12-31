@@ -198,7 +198,7 @@ Small pull requests, all against `main`, in this order. Each keeps the lab as it
 | PR | Task | Contains | Needs | Accepted when | Rollback |
 | --- | --- | --- | --- | --- | --- |
 | G1 | M1 | this page, ADR 0018 to 0020, requirements | | owner merges | revert |
-| G2 | M2 | `src/modelgw`: manifests, schemas, `validate`, lab and sample registry | G1 | bad, stale, expired and credential-like manifests are refused; `a2agw` does not import `modelgw` | revert; nothing runs |
+| G2 | M2 | `src/modelgw`: manifests, schemas, `validate`, lab and sample registry | G1 | bad, credential-like and made-up manifests are refused; a deployment stops being eligible when its evaluation or model ends; `a2agw` does not import `modelgw` | revert; nothing runs |
 | G3 | M2 | database: migrations, apply, audit, suspend, generation, `drift` | G2 | on SQLite and PostgreSQL: applying twice changes nothing; two replicas see a suspension; an older release is not applied | drop the unused database |
 | G4 | M3 | service: contract, identity, Azure adapter, static profiles, audit | G3 | foreign audience, unknown caller, missing user, endpoint in the body: no provider call. IDs and schemas unchanged | not deployed |
 | G5 | M3 | streaming, cancellation, embeddings, Bedrock adapter (offline) | G4 | broken stream ends once, is never repeated; both adapters pass the same contract tests | not deployed |

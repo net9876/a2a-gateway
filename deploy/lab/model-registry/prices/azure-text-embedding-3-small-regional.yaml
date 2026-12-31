@@ -1,0 +1,13 @@
+# Azure retail price list, region eastus, pay as you go, without any discount.
+id: azure-text-embedding-3-small-regional
+version: 1
+model: text-embedding-3-small-1
+processing: region
+unit: micro-usd-per-million-tokens
+tiers:
+  - above_input_tokens: 0
+    input: 22000
+    output: 0
+sources: [https://prices.azure.com/api/retail/prices]
+checked_on: 2026-12-30
+valid_until: 2027-03-31

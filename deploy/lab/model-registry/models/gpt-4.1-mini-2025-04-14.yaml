@@ -1,0 +1,17 @@
+# Deprecated by Microsoft. The limit of 300,000 tokens is the one for standard deployments.
+id: gpt-4.1-mini-2025-04-14
+family: gpt-4.1-mini
+version: "2025-04-14"
+provider: azure-openai
+kind: generation
+tier: 2
+capabilities: [tools, parallel_tools, structured_output, streaming, image_input]
+tokenizer: o200k_base
+context_tokens: 300000
+max_input_tokens: 300000
+max_output_tokens: 32768
+retires_on: 2027-04-14
+sources:
+  - https://learn.microsoft.com/en-us/azure/foundry/foundry-models/concepts/models-sold-directly-by-azure
+  - https://learn.microsoft.com/en-us/azure/foundry/openai/concepts/model-retirement-schedule
+checked_on: 2026-12-30

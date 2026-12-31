@@ -1,0 +1,6 @@
+id: lab-payment-hold
+description: The payment-hold agent as itself, without a user.
+client_id_env: MODELGW_CALLER_LAB_PAYMENT_HOLD_CLIENT_ID
+on_behalf_of: false
+data_class: confidential
+purposes: [payment-analysis]
